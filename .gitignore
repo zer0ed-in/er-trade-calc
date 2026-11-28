@@ -1,0 +1,13 @@
+node_modules/
+dist/
+coverage/
+*.zip
+.DS_Store
+*.log
+.env
+*.bin
+# Game files and paramdefs: local only (never commit regulation.bin)
+game-files/
+
+# Emilia's source files: copied once, kept locally only (not redistributed). The extracted data in packages/data/gen/ is what runs.
+packages/data/raw/emilia/

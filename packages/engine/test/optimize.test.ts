@@ -1,0 +1,101 @@
+// Optimizers: every "best" is checked against a brute force through the plain engine, plus the constraints each one promises.
+import { describe, expect, it } from "vitest";
+import { loadLadderRuleset } from "@ertc/data";
+import { data } from "./data.ts";
+import { goldenDamage, goldenSummary } from "./fixtures.ts";
+import type { Build } from "../src/types.ts";
+import { prepareFighter } from "../src/duel/fighter.ts";
+import { checkLegality } from "../src/legality/ladder.ts";
+import { matchupReport } from "../src/tools/matchup.ts";
+import { allowedInfusions, bestInfusion, fixLegality, optimizeStats, optimizeTalismans, rankWeapons } from "../src/tools/optimize.ts";
+import type { Loadout } from "../src/tools/loadout.ts";
+
+const ruleset = loadLadderRuleset();
+const OPP = goldenDamage().builds["str-shamshir-125"] as unknown as Build;
+const ME = (() => {
+  const b = structuredClone(goldenSummary().builds["dextra-erpvp-164"]) as unknown as Build;
+  b.stats.vig = 58; // zer0's RL 125 duels build
+  return b;
+})();
+const damageOf = (b: Build, attacks: { attack: string }[]) =>
+  matchupReport(data, ruleset, { build: b }, { build: OPP }, { attacksA: attacks, attacksB: [{ attack: "1h R1 1" }] }).aToB.reduce((a, r) => a + (r.damage ?? 0), 0);
+
+describe("best_infusion", () => {
+  it("tries every allowed infusion and its best equals a brute force", () => {
+    const r = bestInfusion(data, { build: ME }, { build: OPP });
+    expect(r.results.map((c) => c.label).sort()).toEqual(allowedInfusions(data, ME.rightHand[0]!).sort());
+    const attacks = r.results[0]!.rows.map((x) => ({ attack: x.attack }));
+    const brute = allowedInfusions(data, ME.rightHand[0]!).map((inf) => damageOf({ ...ME, rightHand: [{ ...ME.rightHand[0]!, infusion: inf }, ...ME.rightHand.slice(1)] }, attacks));
+    expect(r.results[0]!.score).toBe(Math.max(...brute));
+  });
+  it("unique weapons can only be Standard", () => {
+    expect(allowedInfusions(data, { weapon: "Hand of Malenia", infusion: "Standard", upgrade: 10 })).toEqual(["Standard"]);
+  });
+});
+
+describe("rank_weapons", () => {
+  it("ranks a category by the attack, each weapon at its best infusion", () => {
+    const r = rankWeapons(data, { build: ME }, { build: OPP }, { category: "Katana", attack: "1h R1 1", top: 50 });
+    for (let i = 1; i < r.results.length; i++) expect(r.results[i - 1]!.score).toBeGreaterThanOrEqual(r.results[i]!.score);
+    const first = r.results[0]!;
+    const best = bestInfusion(data, { build: first.build! }, { build: OPP }, { attacks: [{ attack: "1h R1 1" }] });
+    expect(first.score).toBe(best.results[0]!.score);
+  });
+  it("skips weapons too heavy for the roll in a loadout", () => {
+    const tight: Loadout[] = [{ label: "Erdtree", talismans: ["Ritual Sword Talisman", "Ritual Shield Talisman", "Crimson Amber Medallion +3", "Erdtree's Favor +2"], leftHand: ["Hand Axe"] }];
+    const r = rankWeapons(data, { build: ME }, { build: OPP }, { weapons: ["Wakizashi", "Greatsword"], attack: "1h R1 1", loadouts: tight });
+    expect(r.results.map((c) => c.build!.rightHand[0]!.weapon)).toEqual(["Wakizashi"]);
+    expect(r.skipped.join(" ")).toMatch(/Greatsword: too heavy for Medium roll in Erdtree/);
+  });
+});
+
+describe("optimize_stats", () => {
+  it("finds the brute-force best str/dex split at the same rune level", () => {
+    const r = optimizeStats(data, ruleset, { build: ME }, { build: OPP }, { free: ["str", "dex"], min: { str: 15 }, max: { str: 30 } });
+    const attacks = r.results[0]!.rows.map((x) => ({ attack: x.attack }));
+    const pool = ME.stats.str + ME.stats.dex;
+    let best = -1;
+    for (let str = 15; str <= 30; str++) best = Math.max(best, damageOf({ ...ME, stats: { ...ME.stats, str, dex: pool - str } }, attacks));
+    expect(r.results[0]!.score).toBe(best);
+    for (const c of r.results) expect(c.build!.stats.str + c.build!.stats.dex).toBe(pool);
+  });
+  it("never breaks the attacking weapon's requirements (Wakizashi needs 11 str)", () => {
+    const r = optimizeStats(data, ruleset, { build: ME }, { build: OPP }, { free: ["str", "dex"], top: 20 });
+    for (const c of r.results) expect(c.build!.stats.str).toBeGreaterThanOrEqual(11);
+  });
+});
+
+describe("optimize_talismans", () => {
+  it("keeps fixed talismans, skips banned and conflicting ones, and beats or matches the current set", () => {
+    const r = optimizeTalismans(data, ruleset, { build: ME }, { build: OPP }, { fixed: ["Ritual Sword Talisman"], top: 10 });
+    expect(r.results[0]!.score).toBeGreaterThanOrEqual(r.current!.score);
+    for (const c of r.results) {
+      const t = c.build!.talismans;
+      expect(t).toContain("Ritual Sword Talisman");
+      expect(t).not.toContain("Shard of Alexander");
+      expect(t.filter((x) => x.startsWith("Crimson Amber Medallion")).length).toBeLessThanOrEqual(1);
+      expect(checkLegality(ruleset, { data, fighter: prepareFighter(data, c.build!, { scenario: "duel-start" }) }).violations).toEqual([]);
+    }
+  });
+  it("defence ranks by attacks to kill you first", () => {
+    const r = optimizeTalismans(data, ruleset, { build: ME }, { build: OPP }, { goal: "defence", top: 5 });
+    const htk = (c: (typeof r.results)[number]) => c.rows.reduce((a, x) => a + (x.attacksToKill ?? 0), 0);
+    for (let i = 1; i < r.results.length; i++) expect(htk(r.results[i - 1]!)).toBeGreaterThanOrEqual(htk(r.results[i]!));
+  });
+});
+
+describe("fix_legality", () => {
+  it("removes banned items, fixes rune level (vigor above 60 first) and re-checks", () => {
+    // vig 96 (RL 163): not the PSN exception (RL 164 at 99 vigor), so the rune level is fixed to 125.
+    const bad: Build = { ...ME, talismans: ["Shard of Alexander", "Erdtree's Favor +2"], armour: { ...ME.armour, body: "Briar Armor" }, stats: { ...ME.stats, vig: 96 } };
+    const r = fixLegality(data, ruleset, bad);
+    expect(r.legalNow).toBe(false);
+    expect(r.edits).toEqual({ armour: { body: null }, talismans: ["Erdtree's Favor +2"], addStats: { vig: -36, dex: -2 } });
+    expect(r.legalAfter).toBe(true);
+    expect(r.remaining).toEqual([]);
+  });
+  it("a legal build needs no edits", () => {
+    const r = fixLegality(data, ruleset, ME);
+    expect([r.legalNow, r.edits, r.fixes]).toEqual([true, {}, []]);
+  });
+});

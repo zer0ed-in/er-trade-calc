@@ -1,0 +1,18 @@
+name: ci
+on:
+  push:
+    branches: [main, "phase-*"]
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      # Never contacts Emilia's sites: the committed packages/data/gen/ data is all the tests need.
+      - run: pnpm test
+      - run: pnpm typecheck

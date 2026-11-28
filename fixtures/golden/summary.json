@@ -1,0 +1,104 @@
+{
+  "description": "Planner Overview numbers for zer0's builds (planner v3.14 screenshots, 2026-11-27). Builds are the neutral form of fixtures/builds/planner-exports/dextra-erpvp-164.json and dextra-138.json. Talismans count (duel start). Negation 'standard' is the planner's 'Physical' row. Attack rating is the planner's 1H total per slot.",
+  "builds": {
+    "dextra-erpvp-164": {
+      "name": "dextra_erpvp_164",
+      "class": "Heavy Knight",
+      "stats": { "vig": 97, "mnd": 8, "end": 40, "str": 18, "dex": 56, "int": 7, "fth": 8, "arc": 9 },
+      "rightHand": [
+        { "weapon": "Wakizashi", "infusion": "Lightning", "upgrade": 25, "ashOfWar": "Beast's Roar" },
+        { "weapon": "Frenzied Flame Seal", "infusion": "Standard", "upgrade": 10 }
+      ],
+      "leftHand": [
+        null,
+        { "weapon": "Frenzied Flame Seal", "infusion": "Standard", "upgrade": 10 },
+        { "weapon": "Hand Axe", "infusion": "Lightning", "upgrade": 25, "ashOfWar": "Kick" }
+      ],
+      "armour": { "head": "Imp Head (Lion)", "body": "Lionel's Armor", "arms": "Steel Gauntlets", "legs": "Verdigris Greaves" },
+      "talismans": ["Ritual Shield Talisman", "Ritual Sword Talisman", "Crimson Amber Medallion +3", "Erdtree's Favor +2"],
+      "tears": ["Opaline Hardtear", "Crimson Bubbletear"],
+      "buffs": []
+    },
+    "dextra-138": {
+      "name": "dextra_138",
+      "class": "Heavy Knight",
+      "stats": { "vig": 60, "mnd": 8, "end": 40, "str": 19, "dex": 66, "int": 7, "fth": 8, "arc": 9 },
+      "rightHand": [
+        { "weapon": "Backhand Blade", "infusion": "Keen", "upgrade": 25, "ashOfWar": "Beast's Roar" },
+        { "weapon": "Miséricorde", "infusion": "Lightning", "upgrade": 25, "ashOfWar": "Thunderbolt" }
+      ],
+      "leftHand": [
+        null,
+        { "weapon": "Frenzied Flame Seal", "infusion": "Standard", "upgrade": 10 },
+        { "weapon": "Hand Axe", "infusion": "Cold", "upgrade": 25, "ashOfWar": "Chilling Mist" }
+      ],
+      "armour": { "head": "Young Lion's Helm", "body": "Verdigris Armor", "arms": "Steel Gauntlets", "legs": "Lionel's Greaves" },
+      "talismans": ["Ritual Shield Talisman", "Ritual Sword Talisman", "Crimson Amber Medallion +3", "Erdtree's Favor +2"],
+      "tears": ["Opaline Hardtear", "Crimson Bubbletear"],
+      "buffs": []
+    }
+  },
+  "cases": [
+    {
+      "id": "summary-164-erdtree",
+      "status": "planner",
+      "verifiedOn": "2026-11-27",
+      "build": "dextra-erpvp-164",
+      "expected": {
+        "runeLevel": 164, "maxHp": 2402, "maxFp": 72, "maxStamina": 156,
+        "equipLoad": { "max": 98.17, "weight": 61.8, "percent": 62.95, "roll": "Medium" },
+        "poise": 91,
+        "defence": { "physical": 141, "magic": 149, "fire": 205, "lightning": 135, "holy": 153 },
+        "negationPct": { "standard": 36.191, "strike": 32.243, "slash": 37.284, "pierce": 36.85, "magic": 25.433, "fire": 27.32, "lightning": 25.185, "holy": 25.581 },
+        "resistances": { "immunity": 369, "robustness": 421, "focus": 252, "vitality": 282 },
+        "attackRating": [
+          { "hand": "right", "slot": 1, "ar1h": 489 },
+          { "hand": "right", "slot": 2, "ar1h": 103 },
+          { "hand": "left", "slot": 2, "ar1h": 103 },
+          { "hand": "left", "slot": 3, "ar1h": 610 }
+        ]
+      }
+    },
+    {
+      "id": "summary-164-great-jar",
+      "status": "planner",
+      "verifiedOn": "2026-11-27",
+      "build": "dextra-erpvp-164",
+      "loadout": { "label": "Great-Jar", "talismans": ["Ritual Shield Talisman", "Ritual Sword Talisman", "Crimson Amber Medallion +3", "Great-Jar's Arsenal"] },
+      "expected": {
+        "runeLevel": 164, "maxHp": 2310, "maxFp": 72, "maxStamina": 142,
+        "equipLoad": { "max": 108.17, "weight": 61.8, "percent": 57.13, "roll": "Medium" },
+        "poise": 91,
+        "defence": { "physical": 141, "magic": 149, "fire": 205, "lightning": 135, "holy": 153 },
+        "negationPct": { "standard": 36.191, "strike": 32.243, "slash": 37.284, "pierce": 36.85, "magic": 25.433, "fire": 27.32, "lightning": 25.185, "holy": 25.581 },
+        "resistances": { "immunity": 369, "robustness": 421, "focus": 252, "vitality": 282 },
+        "attackRating": [
+          { "hand": "right", "slot": 1, "ar1h": 489 },
+          { "hand": "right", "slot": 2, "ar1h": 103 },
+          { "hand": "left", "slot": 2, "ar1h": 103 },
+          { "hand": "left", "slot": 3, "ar1h": 610 }
+        ]
+      }
+    },
+    {
+      "id": "summary-138-erdtree",
+      "status": "planner",
+      "verifiedOn": "2026-11-27",
+      "build": "dextra-138",
+      "expected": {
+        "runeLevel": 138, "maxHp": 2173, "maxFp": 72, "maxStamina": 156,
+        "equipLoad": { "max": 98.17, "weight": 62.9, "percent": 64.07, "roll": "Medium" },
+        "poise": 91,
+        "defence": { "physical": 136, "magic": 144, "fire": 190, "lightning": 130, "holy": 148 },
+        "negationPct": { "standard": 36.568, "strike": 32.282, "slash": 36.856, "pierce": 35.879, "magic": 25.276, "fire": 26.211, "lightning": 25.286, "holy": 25.489 },
+        "resistances": { "immunity": 350, "robustness": 394, "focus": 232, "vitality": 267 },
+        "attackRating": [
+          { "hand": "right", "slot": 1, "ar1h": 544 },
+          { "hand": "right", "slot": 2, "ar1h": 465 },
+          { "hand": "left", "slot": 2, "ar1h": 105 },
+          { "hand": "left", "slot": 3, "ar1h": 552 }
+        ]
+      }
+    }
+  ]
+}
