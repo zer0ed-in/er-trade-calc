@@ -21,6 +21,11 @@ Builds are exports from Emilia's ER Build Planner ("Export and save"). Commands,
 3. Connect your AI app to the hosted server as a remote MCP server: `https://er-trade-calc-production.up.railway.app/mcp` (no login).
 4. Tell your AI "use er-trade-calc code K7QX-92MD" and ask in plain words ("which armour gives me the most strike negation and still
    medium-rolls with Great-Jar's?"). Builds are deleted after 15 minutes without use; a new upload replaces both.
+5. To try changes ("+5 dex, −5 vigor"), just ask. Each change is saved as a new version under the same code (`K7QX-92MD you v2`,
+   `v3` …); the code always means the latest, and you can go back to any version ("start again from v1"). The hosted server only
+   accepts builds by code, so your AI never works from a copy that drifted from what you uploaded.
+6. Ask what you (or your opponent) own: "which weapons in my inventory need less str than my Nagakiba?" The AI gets each weapon once
+   with how many copies you have and its requirements, never your inventory grid.
 
 Other commands: `/ertc build list` (your code and builds), `/ertc build end` (delete them now), `/ertc status`.
 

@@ -85,6 +85,23 @@ function slotAttacks(data: GameData, b: Build, hand: Hand, slot: number): Attack
   return pick.map((attack) => ({ attack, hand, slot }));
 }
 
+/**
+ * The power-stance attack to add to the default ranking (zer0, 2026-11-30: a Treespear pair's L1 was never scored unless the AI named
+ * it). Added when both hands' first weapons share a weapon category and the left one has "Paired L1 1". Same category is our rule for
+ * "can power-stance" (docs/09 Q: the game data we copy has no eligibility flag; isDualBlade marks twin weapons, not pairs); it only
+ * decides which attacks the default ranks, never damage.
+ */
+function pairedDefault(data: GameData, b: Build): AttackChoice[] {
+  const right = b.rightHand[0], left = b.leftHand?.[0];
+  if (!right || !left) return [];
+  const cat = (w: string) => data.weaponMeta.get(w)?.category;
+  if (!cat(right.weapon) || cat(right.weapon) !== cat(left.weapon)) return [];
+  const l = listAttacks(data, b).find((x) => x.hand === "left" && x.slot === 0);
+  return l?.attacks.some((a) => a.name === "Paired L1 1") ? [{ attack: "Paired L1 1", hand: "left", slot: 0 }] : [];
+}
+/** Default attacks for a whole build: the right weapon's R1/R2 (slotAttacks) plus the paired L1 when it power-stances. */
+const buildAttacks = (data: GameData, b: Build): AttackChoice[] => [...slotAttacks(data, b, "right", 0), ...pairedDefault(data, b)];
+
 // ---- best_infusion --------------------------------------------------------------------------------
 
 export function bestInfusion(
@@ -193,7 +210,10 @@ export function optimizeStats(
   const hi = Object.fromEntries(free.map((k) => [k, Math.min(99, opts.max?.[k] ?? 99)])) as Record<StatKey, number>;
   const pool = free.reduce((a, k) => a + mine.stats[k], 0);
   const defender = fighter(data, setup(data, opponent, renamed), scenario, "B");
-  const attacks = opts.attacks ?? slotAttacks(data, mine, "right", 0);
+  const attacks = opts.attacks ?? buildAttacks(data, mine);
+  // An attack the build can't do at all (wrong name, a Paired/Offhand attack asked from the right hand) used to fail inside every split,
+  // so the ranking came back empty with no reason (zer0's Treespear test, 2026-11-30). Check once up front: the error says what's wrong.
+  for (const a of attacks) resolveAttack(data, mine, a);
   const used = new Set<AssumptionId>();
   const seen = new Map<string, Candidate | null>();
 
@@ -249,7 +269,10 @@ export function optimizeStats(
     rankedBy: `${RANKED_BY}; ${pool} points split over ${free.join(", ")} (rune level ${runeLevel(data, mine)} unchanged)${step > 1 ? `; searched in steps of ${step}, then every split within ±${step} of the best` : ", every split tried"}`,
     ...(current && { current }),
     results: unique.slice(0, top),
-    skipped: legal.runeLevel.ok ? [] : [`note: rune level ${legal.runeLevel.actual}, the ladder needs ${legal.runeLevel.required}`],
+    skipped: [
+      ...(unique.length ? [] : [`no split of these stats meets the attacking weapons' requirements${opts.min || opts.max ? " within the given min/max" : ""}`]),
+      ...(legal.runeLevel.ok ? [] : [`note: rune level ${legal.runeLevel.actual}, the ladder needs ${legal.runeLevel.required}`]),
+    ],
     renamed: [...new Set(renamed)],
     meta: resultMeta(data.patch, used),
   };
@@ -278,7 +301,7 @@ export function optimizeTalismans(
   const used = new Set<AssumptionId>();
   const roll = opts.roll ?? "Medium";
   const oppF = fighter(data, opp, scenario, "B");
-  const attacks = opts.attacks ?? (goal === "damage" ? slotAttacks(data, mine, "right", 0) : slotAttacks(data, opp, "right", 0));
+  const attacks = opts.attacks ?? (goal === "damage" ? buildAttacks(data, mine) : buildAttacks(data, opp));
   const score = (talismans: string[]): Candidate | null => {
     const b = { ...mine, talismans };
     const f = fighter(data, b, scenario, "A");

@@ -9,6 +9,7 @@ import { checkLegality } from "../src/legality/ladder.ts";
 import { matchupReport } from "../src/tools/matchup.ts";
 import { allowedInfusions, bestInfusion, fixLegality, optimizeStats, optimizeTalismans, rankWeapons } from "../src/tools/optimize.ts";
 import type { Loadout } from "../src/tools/loadout.ts";
+import { inventoryListing, renderInventory } from "../src/tools/inventory.ts";
 
 const ruleset = loadLadderRuleset();
 const OPP = goldenDamage().builds["str-shamshir-125"] as unknown as Build;
@@ -97,5 +98,72 @@ describe("fix_legality", () => {
   it("a legal build needs no edits", () => {
     const r = fixLegality(data, ruleset, ME);
     expect([r.legalNow, r.edits, r.fixes]).toEqual([true, {}, []]);
+  });
+});
+
+// zer0, 2026-11-30: "best stat spread for power-stanced Treespears" returned nothing for the paired L1.
+describe("power stance in the optimizers", () => {
+  const TS = { weapon: "Treespear", infusion: "Standard", upgrade: 25 };
+  const PAIR: Build = { ...ME, stats: { ...ME.stats, str: 16, dex: 40, fth: 20 }, rightHand: [TS], leftHand: [TS] };
+  it("the default attacks include Paired L1 1 when both hands hold the same weapon type, and not otherwise", () => {
+    const r = optimizeStats(data, ruleset, { build: PAIR }, { build: OPP }, { free: ["str", "dex", "fth"] });
+    expect(r.results[0]!.rows.map((x) => x.attack)).toContain("Paired L1 1");
+    expect(r.results[0]!.rows.find((x) => x.attack === "Paired L1 1")!.hand).toBe("left");
+    const mixed: Build = { ...PAIR, leftHand: [{ weapon: "Wakizashi", infusion: "Keen", upgrade: 25 }] };
+    const m = optimizeStats(data, ruleset, { build: mixed }, { build: OPP }, { free: ["str", "dex", "fth"] });
+    expect(m.results[0]!.rows.map((x) => x.attack)).not.toContain("Paired L1 1");
+    const t = optimizeTalismans(data, ruleset, { build: PAIR }, { build: OPP }, { top: 1, roll: "Heavy" }); // two Treespears don't medium-roll in ME's armour
+    expect(t.results[0]!.rows.map((x) => x.attack)).toContain("Paired L1 1");
+  });
+  it("a Paired attack asked from the right hand is an error saying so, not an empty ranking", () => {
+    expect(() => optimizeStats(data, ruleset, { build: PAIR }, { build: OPP }, { free: ["str", "dex", "fth"], attacks: [{ attack: "Paired L1 1", hand: "right" }] }))
+      .toThrow(/"Paired L1 1" is a left-hand attack .* leave hand out or use hand "left"/);
+    const ok = optimizeStats(data, ruleset, { build: PAIR }, { build: OPP }, { free: ["str", "dex", "fth"], attacks: [{ attack: "Paired L1 1" }] });
+    expect(ok.results.length).toBeGreaterThan(0);
+  });
+  it("when no split meets the requirements, the result says so", () => {
+    const r = optimizeStats(data, ruleset, { build: PAIR }, { build: OPP }, { free: ["str", "dex", "fth"], max: { fth: 10 }, attacks: [{ attack: "Paired L1 1" }] });
+    expect(r.results).toEqual([]);
+    expect(r.skipped[0]).toMatch(/no split of these stats meets the attacking weapons' requirements within the given min\/max/);
+  });
+});
+
+// A15 (zer0, 2026-11-30): which hand does each paired hit is unknown, so a main-hand buff on a paired attack is refused, not dropped.
+describe("paired attacks and main-hand buffs (A15)", () => {
+  const TS = { weapon: "Treespear", infusion: "Standard", upgrade: 25 };
+  const PAIR: Build = { ...ME, stats: { ...ME.stats, str: 16, dex: 40, fth: 20 }, rightHand: [TS], leftHand: [TS] };
+  const GREASED: Build = { ...PAIR, buffs: ["Lightning Grease"] };
+  const row = (b: Build, attack: string) =>
+    matchupReport(data, ruleset, { build: b }, { build: OPP }, { attacksA: [{ attack }], attacksB: [{ attack: "1h R1 1" }], scenario: "duel-start" });
+  it("with a grease on: the paired attack is not calculated, and the reason says so plainly", () => {
+    const r = row(GREASED, "Paired L1 1").aToB[0]!;
+    expect(r.damage).toBeNull();
+    expect(r.error).toMatch(/Paired L1 1 with Lightning Grease on the main-hand weapon.*doesn't say which hits of a power-stance string come from the main-hand \(buffed\) weapon \(A15\).*remove the buff to see the paired attack without it/);
+  });
+  it("the main-hand attacks still get the grease; without a buff the paired attack is calculated and lists A15", () => {
+    const greasedR1 = row(GREASED, "1h R1 1").aToB[0]!.damage!;
+    expect(greasedR1).toBeGreaterThan(row(PAIR, "1h R1 1").aToB[0]!.damage!);
+    const plain = row(PAIR, "Paired L1 1");
+    expect(plain.aToB[0]!.damage).toBeGreaterThan(0);
+    expect(plain.meta.assumptionsUsed).toContain("A15");
+    expect(row(PAIR, "1h R1 1").meta.assumptionsUsed).not.toContain("A15");
+  });
+});
+
+describe("list_inventory (engine part)", () => {
+  const inv = { weapons: [{ name: "Nagakiba", count: 68 }, { name: "Treespear", count: 2 }, { name: "Not A Weapon", count: 1 }], talismans: [{ name: "Dagger Talisman", count: 3 }], armour: { head: [{ name: "Iron Helmet", count: 1 }], body: [], arms: [], legs: [] } };
+  it("adds requirements, category and somber from game data; unknown names are kept with a note", () => {
+    const r = inventoryListing(data, inv, "weapons");
+    expect(r.weapons![1]).toEqual({ name: "Treespear", count: 2, category: "Great Spear", requirements: { str: 15, dex: 22, fth: 18 }, somber: false });
+    expect(r.weapons![2]).toMatchObject({ name: "Not A Weapon", category: null, somber: null });
+    expect(r.notes[0]).toMatch(/Not A Weapon: not in the game data/);
+    expect(r.armour).toBeUndefined();
+    expect(r.talismans).toBeUndefined();
+  });
+  it("renders one line per unique item with ×n", () => {
+    const t = renderInventory(inventoryListing(data, inv, "all"), "Your");
+    expect(t).toMatch(/  Nagakiba ×68 — Katana; str \d+ \/ dex \d+/);
+    expect(t).toMatch(/Talismans \(1\): Dagger Talisman ×3/);
+    expect(t).toMatch(/  head: Iron Helmet\n  body: none/);
   });
 });

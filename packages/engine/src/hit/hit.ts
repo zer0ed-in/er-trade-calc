@@ -161,7 +161,18 @@ export function computeHit(data: GameData, attacker: Fighter, attack: ResolvedAt
     physAttribute: hit.physAttribute,
   };
   let buffEffects = attacker.buffs;
+  // A15: every hit of a paired (power-stance) string uses the left weapon; which hits are the right weapon's isn't in our data.
+  const paired = /^Paired\b/.test(attack.name);
+  if (paired) assumptions.add("A15");
   if (buffEffects.length) {
+    // zer0, 2026-11-30: say plainly that a main-hand buff can't be calculated on a paired attack, rather than quietly leaving it out.
+    if (paired) {
+      throw new NotSupportedError(
+        `${attack.name} with ${[...new Set(attacker.buffs.map((b) => b.source))].join(", ")} on the main-hand weapon`,
+        "the game data we have doesn't say which hits of a power-stance string come from the main-hand (buffed) weapon (A15)",
+        "needs an in-game check of which hand does each paired hit. For now, remove the buff to see the paired attack without it",
+      );
+    }
     if (attack.hand !== "right") { buffEffects = []; buffNote = "buffs apply to the right-hand weapon only (Q7)"; }
     else if (meta && !meta.isBuffable) throw new EngineError(`${attack.slot.weapon} can't be buffed (weapon data), so ${[...new Set(attacker.buffs.map((b) => b.source))].join(", ")} can't apply.`, "illegal-buff");
     else {

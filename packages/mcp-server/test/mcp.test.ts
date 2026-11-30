@@ -33,7 +33,7 @@ describe("MCP tools (in-memory)", () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
       "armour_vs_opponent", "best_infusion", "build_summary", "check_legality", "compare_sets", "compute_hit", "compute_trade", "edit_build", "explain_formula", "find_armour",
-      "find_item", "fix_legality", "frame_data", "get_session", "list_assumptions", "list_attacks", "load_planner", "matchup_report", "optimize_stats", "optimize_talismans", "poise_check",
+      "find_item", "fix_legality", "frame_data", "get_session", "list_assumptions", "list_attacks", "list_inventory", "load_planner", "matchup_report", "optimize_stats", "optimize_talismans", "poise_check",
       "rank_weapons", "status_procs", "sweep_rune_level", "trade_timing", "what_if",
     ]);
     for (const t of tools) expect(t.description).toBeTruthy();
@@ -66,7 +66,7 @@ describe("MCP tools (in-memory)", () => {
     const sweep = jsonOf(await client.callTool({ name: "sweep_rune_level", arguments: { buildA: A, buildB: B, attackA: { attack: "2h R1 1" }, attackB: { attack: "2h R1 1" }, rlA: "107..109:2" } }));
     expect(sweep.rows.map((r: { aToB: number }) => r.aToB)).toEqual([250, 255]);
     expect(jsonOf(await client.callTool({ name: "check_legality", arguments: { build: A } })).legal).toBe(true);
-    expect(jsonOf(await client.callTool({ name: "list_assumptions", arguments: {} })).assumptions).toHaveLength(13);
+    expect(jsonOf(await client.callTool({ name: "list_assumptions", arguments: {} })).assumptions).toHaveLength(14);
     expect((await client.callTool({ name: "explain_formula", arguments: { topic: "defence curve" } })).content).toBeTruthy();
   });
 });
@@ -94,19 +94,23 @@ describe("MCP over Streamable HTTP (pnpm mcp:http)", () => {
     expect(r.status).toBe(200);
     expect(await r.json()).toMatchObject({ ok: true, sessions: { active: 0, max: 500 }, workers: { workers: 2, busy: 0, waiting: 0, maxQueue: 64 }, discordBot: "off" });
   });
-  it("POST /mcp serves tools", async () => {
+  it("POST /mcp serves tools (on a worker)", async () => {
     const client = new Client({ name: "http-test", version: "0" });
     await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`)));
-    const j = jsonOf(await client.callTool({ name: "compute_trade", arguments: { buildA: A, buildB: B, attackA: { attack: "2h R1 1" }, attackB: { attack: "2h R1 1" } } }));
-    expect([j.a.damage.total, j.b.damage.total]).toEqual([286, 243]);
+    const j = jsonOf(await client.callTool({ name: "find_item", arguments: { query: "Shamshir", kind: "weapon" } }));
+    expect(j.exact).toMatchObject({ kind: "weapon", name: "Shamshir" });
     await client.close();
   });
-  it("POST /mcp takes a full planner export (≈250 KB) for the build tools", async () => {
+  // Hosted = builds by code only (zer0, 2026-11-30). Calculations by code are tested in sessions.test.ts; this server has no Discord.
+  it("POST /mcp refuses full builds, even a ≈250 KB planner export, and says to pass the code", async () => {
     const client = new Client({ name: "http-test", version: "0" });
     await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`)));
     const exported = readFileSync(ROOT + "fixtures/builds/planner-exports/dextra-138.json", "utf8");
-    const j = jsonOf(await client.callTool({ name: "build_summary", arguments: { build: exported } }));
-    expect(j.loadouts[0]).toMatchObject({ maxHp: 2173, equipLoad: { percent: 64.07 } });
+    for (const args of [{ name: "build_summary", arguments: { build: exported } }, { name: "compute_trade", arguments: { buildA: A, buildB: B, attackA: { attack: "2h R1 1" }, attackB: { attack: "2h R1 1" } } }]) {
+      const r = await client.callTool(args);
+      expect(r.isError).toBe(true);
+      expect((r.content as Text[])[0]!.text).toMatch(/takes builds only by code.*Pass the code.*edit_build.*\/ertc build upload/);
+    }
     await client.close();
   });
   it("a body over 2 MB gets 413 with advice, not a dropped connection", async () => {
@@ -114,12 +118,12 @@ describe("MCP over Streamable HTTP (pnpm mcp:http)", () => {
     expect(r.status).toBe(413);
     expect((await r.json()).error.message).toMatch(/too large/);
   });
-  it("broken build JSON is a clear tool error", async () => {
+  it("anything that isn't a code (here broken JSON) is the same clear refusal", async () => {
     const client = new Client({ name: "http-test", version: "0" });
     await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`)));
     const r = await client.callTool({ name: "build_summary", arguments: { build: "{not json" } });
     expect(r.isError).toBe(true);
-    expect((r.content as Text[])[0]!.text).toMatch(/Build isn't valid JSON/);
+    expect((r.content as Text[])[0]!.text).toMatch(/takes builds only by code/);
     await client.close();
   });
   it("GET /discord forwards to the bot's install link", async () => {

@@ -1,7 +1,7 @@
 // Discord command logic, separate from discord.js so it can be tested without Discord. discord.ts only wires events to these.
 // Replies are plain text; the credit line goes on every reply (rule 9).
-import { loadBuild } from "@ertc/builds";
-import { apiLegal, CREDIT_LINE, psnOnlyNote, runeLevelRule, EngineError, normaliseBuild, runeLevel, type Build, type GameData, type LadderRuleset } from "@ertc/engine";
+import { inventorySummary, loadBuild } from "@ertc/builds";
+import { apiLegal, CREDIT_LINE, psnOnlyNote, runeLevelRule, EngineError, normaliseBuild, runeLevel, type Build, type GameData, type InventorySummary, type LadderRuleset } from "@ertc/engine";
 import { SessionError, type Session, type SessionStore } from "./sessions.ts";
 
 export const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
@@ -52,7 +52,7 @@ export function uploadPairCommand(ctx: BotContext, owner: string, files: { you: 
   if (lastUpload.size > 1000) for (const [k, t] of lastUpload) if (now - t >= UPLOAD_COOLDOWN_MS) lastUpload.delete(k);
   const last = lastUpload.get(owner);
   if (last !== undefined && now - last < UPLOAD_COOLDOWN_MS) return fail(`One upload every ${UPLOAD_COOLDOWN_MS / 1000} seconds: try again in ${Math.ceil((UPLOAD_COOLDOWN_MS - (now - last)) / 1000)} s.`);
-  const parsed: Record<"you" | "opponent", { build: Build; notes: string[] }> = {} as never;
+  const parsed: Record<"you" | "opponent", { build: Build; notes: string[]; inventory?: InventorySummary }> = {} as never;
   for (const role of ["you", "opponent"] as const) {
     const f = files[role];
     const who = role === "you" ? "Your build" : "Opponent's build";
@@ -66,14 +66,26 @@ export function uploadPairCommand(ctx: BotContext, owner: string, files: { you: 
       const notes = [...loaded.warnings];
       if (!legal.legal) notes.push(`not legal under ERPvP ladder rules (${[...(legal.runeLevel.ok ? [] : [`rune level ${legal.runeLevel.actual}, ladder ${runeLevelRule(legal.runeLevel)}`]), ...legal.violations.map((v) => v.rule)].join("; ")}). Calculations still work; ask your AI to check_legality for details.`);
       else notes.push(...psnOnlyNote(legal.runeLevel));
-      parsed[role] = { build, notes };
+      // The inventory comes only from a planner export (JSON or base64). loadBuild above already accepted the file, so a parse failure
+      // here means it was a neutral build, which is a valid upload without an inventory: said in the reply, not hidden.
+      let inventory: InventorySummary | undefined;
+      try { inventory = inventorySummary(f.text); } catch (e) {
+        if (!(e instanceof EngineError)) throw e;
+        notes.push("this file has no inventory (not a planner export), so list_inventory can't answer for it.");
+      }
+      parsed[role] = { build, notes, ...(inventory && { inventory }) };
     } catch (e) {
       if (e instanceof EngineError) return fail(`${who} (${f.name}): ${e.message}`);
       throw e;
     }
   }
   try {
-    const s = ctx.store.upload(owner, parsed.you.build, parsed.opponent.build);
+    const s = ctx.store.upload(owner, parsed.you.build, parsed.opponent.build, {
+      ...(parsed.you.inventory && { you: parsed.you.inventory }), ...(parsed.opponent.inventory && { opponent: parsed.opponent.inventory }),
+    });
+    const owned = (inv?: InventorySummary) => inv
+      ? `${inv.weapons.length} weapons, ${inv.talismans.length} talismans, ${Object.values(inv.armour).reduce((n, a) => n + a.length, 0)} armour pieces (unique)`
+      : "none";
     lastUpload.set(owner, now);
     return {
       ok: true,
@@ -81,6 +93,7 @@ export function uploadPairCommand(ctx: BotContext, owner: string, files: { you: 
         `Code **${s.code}**`,
         buildLine("You", s.you, ctx.data),
         buildLine("Opponent", s.opponent, ctx.data),
+        `Inventory — you: ${owned(parsed.you.inventory)}; opponent: ${owned(parsed.opponent.inventory)}.`,
         ...parsed.you.notes.map((n) => `Note (you): ${n}`),
         ...parsed.opponent.notes.map((n) => `Note (opponent): ${n}`),
         howTo(s, ctx.store),
@@ -96,7 +109,9 @@ export function listCommand(ctx: BotContext, owner: string): string {
   const s = ctx.store.ofOwner(owner);
   if (!s) return withCredit("You have no builds uploaded. Use /ertc build upload.");
   const mins = Math.max(0, Math.round((ctx.store.expiresAt(s) - (ctx.now ?? Date.now)()) / 60_000));
-  return withCredit([`Code **${s.code}**`, buildLine("You", s.you, ctx.data), buildLine("Opponent", s.opponent, ctx.data), howTo(s, ctx.store), `Without use, it's deleted in about ${mins} min.`].join("\n"));
+  // Edits from the AI are saved as versions (D22); the list shows the latest and how many there are.
+  const latest = (who: string, role: "you" | "opponent") => `${buildLine(who, s[role], ctx.data)}${s.versions[role].length > 1 ? ` · v${s.versions[role].at(-1)!.version}, ${s.versions[role].length} versions kept` : ""}`;
+  return withCredit([`Code **${s.code}**`, latest("You", "you"), latest("Opponent", "opponent"), howTo(s, ctx.store), `Without use, it's deleted in about ${mins} min.`].join("\n"));
 }
 
 export function endCommand(ctx: BotContext, owner: string): string {

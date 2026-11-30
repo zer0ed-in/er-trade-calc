@@ -5,7 +5,7 @@
 //    (planner treats 0 and 3 as the primary weapons; mapping UNVERIFIED until real exports are tested — see the progress notes)
 //  - upgrade: one global `weaponUpgrade` (0–25); somber weapons map 25 → +10. Only 25 is in scope (+25/+10).
 import { z } from "zod";
-import { ASSUMPTIONS, EngineError, type Build, type WeaponSlot } from "@ertc/engine";
+import { ASSUMPTIONS, EngineError, type Build, type InventorySummary, type OwnedItem, type WeaponSlot } from "@ertc/engine";
 
 const Slot = z.object({ name: z.string(), equipIndex: z.number().int().nullable().optional() }).passthrough();
 const SlotList = z.object({ slots: z.array(Slot) }).passthrough();
@@ -112,6 +112,24 @@ export function importPlannerBuild(input: unknown, somberWeapons: (name: string)
   };
   if (!build.rightHand.length && !build.leftHand?.length) warnings.push("No equipped weapons found in the export.");
   return { build, warnings, twoHandedInPlanner: x.is2h ?? false };
+}
+
+/**
+ * What the export's character owns, one entry per name with a count (D23). Infusion and ash per copy are dropped on purpose: requirements
+ * don't depend on them and rank_weapons tries every infusion itself. Grid positions and order are never kept. Sorted by count, then name.
+ */
+export function inventorySummary(input: unknown): InventorySummary {
+  const x = parseExport(input);
+  const dedupe = (slots: { name: string }[]): OwnedItem[] => {
+    const counts = new Map<string, number>();
+    for (const s of slots) if (s.name) counts.set(s.name, (counts.get(s.name) ?? 0) + 1);
+    return [...counts].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  };
+  return {
+    weapons: dedupe(x.inventory.slots),
+    talismans: dedupe(x.talismans.slots),
+    armour: { head: dedupe(x.protectors.head.slots), body: dedupe(x.protectors.body.slots), arms: dedupe(x.protectors.arms.slots), legs: dedupe(x.protectors.legs.slots) },
+  };
 }
 
 /** Builds may also be given directly in the engine's neutral form (as in fixtures/golden/damage.json). */
