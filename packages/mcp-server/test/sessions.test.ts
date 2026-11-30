@@ -6,10 +6,10 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { loadGameData, loadLadderRuleset } from "@ertc/data";
 import { CREDIT_LINE, type Build } from "@ertc/engine";
-import { CODE_PATTERN, SessionError, SessionStore, limitsFromEnv } from "../src/sessions.ts";
+import { buildFingerprint, CODE_PATTERN, MAX_VERSIONS, SessionError, SessionStore, limitsFromEnv } from "../src/sessions.ts";
 import { Busy, Limiter } from "../src/limiter.ts";
 import { endCommand, listCommand, resetCooldowns, statusText, uploadPairCommand, UPLOAD_COOLDOWN_MS } from "../src/bot-commands.ts";
-import { createServer } from "../src/server.ts";
+import { createServer, toolHandlers } from "../src/server.ts";
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const exported164 = readFileSync(ROOT + "fixtures/builds/planner-exports/dextra-erpvp-164.json", "utf8");
@@ -181,6 +181,9 @@ describe("bot commands", () => {
     expect(listCommand(ctx, "u1")).toMatch(/no builds/);
     uploadPairCommand(ctx, "u1", { you: ok(exported164, "a.json"), opponent: ok(exported138, "b.json") });
     expect(listCommand(ctx, "u1")).toMatch(/Code \*\*.{9}\*\*\nYou: dextra_erpvp_164 \(RL 164\)\nOpponent: dextra_138 \(RL 138\)/);
+    const { code } = ctx.store.ofOwner("u1")!;
+    ctx.store.saveVersion(code, "you", { ...B1, stats: { ...B1.stats, vig: 50 } }, 1, ["vig: 97 → 50"]);
+    expect(listCommand(ctx, "u1")).toMatch(/\nYou: dextra_erpvp_164 \(RL \d+\) · v2, 2 versions kept\nOpponent: dextra_138 \(RL 138\)\n/);
     expect(endCommand(ctx, "u1")).toMatch(/builds are deleted/);
     expect(listCommand(ctx, "u1")).toMatch(/no builds/);
   });
@@ -201,17 +204,22 @@ describe("MCP tools with session codes", () => {
     const code = store.upload("u1", B1, B2).code;
     const client = await connect({ sessions: store });
     const gs = await client.callTool({ name: "get_session", arguments: { code } });
-    expect(Text(gs)[0]!.text).toMatch(/You: dextra_erpvp_164 \(Heavy Knight, RL 164\)\nOpponent: dextra_138 \(Heavy Knight, RL 138\)/);
+    expect(Text(gs)[0]!.text).toMatch(/You v1 \(latest\): dextra_erpvp_164 \(Heavy Knight, RL 164, fingerprint [0-9a-f]{8}\) — uploaded\nOpponent v1 \(latest\): dextra_138 \(Heavy Knight, RL 138, fingerprint [0-9a-f]{8}\) — uploaded/);
     c.advance(14 * MIN);
     const sum = JSON.parse(Text(await client.callTool({ name: "build_summary", arguments: { code } }))[1]!.text);
     expect(sum.loadouts[0].maxHp).toBe(2402); // one-build tool: the code means your build
     c.advance(14 * MIN); // still alive: the summary call 14 min ago was activity
     const hit = await client.callTool({ name: "compute_hit", arguments: { code, attackA: { attack: "1h R1 1" }, ignoreRules: true } });
     expect(hit.isError).toBeFalsy();
-    const direct = await client.callTool({ name: "compute_hit", arguments: { buildA: B1, buildB: B2, attackA: { attack: "1h R1 1" }, ignoreRules: true } });
-    expect(Text(hit)[1]!.text).toBe(Text(direct)[1]!.text); // A = you, B = opponent
+    // Same numbers as the builds given directly to a local (stdio) server: A = you, B = opponent.
+    const local = await connect(undefined);
+    const direct = await local.callTool({ name: "compute_hit", arguments: { buildA: B1, buildB: B2, attackA: { attack: "1h R1 1" }, ignoreRules: true } });
+    const { buildsUsed, ...hitJson } = JSON.parse(Text(hit)[1]!.text);
+    expect(hitJson).toEqual(JSON.parse(Text(direct)[1]!.text));
+    expect(buildsUsed.map((u: { arg: string; role: string; version: number }) => `${u.arg}=${u.role} v${u.version}`)).toEqual(["buildA=you v1", "buildB=opponent v1"]);
     const opp = JSON.parse(Text(await client.callTool({ name: "build_summary", arguments: { build: `${code} opponent` } }))[1]!.text);
-    const oppDirect = JSON.parse(Text(await client.callTool({ name: "build_summary", arguments: { build: B2 } }))[1]!.text);
+    const oppDirect = JSON.parse(Text(await local.callTool({ name: "build_summary", arguments: { build: B2 } }))[1]!.text);
+    await local.close();
     expect(opp.loadouts[0].maxHp).toBe(oppDirect.loadouts[0].maxHp);
     c.advance(16 * MIN);
     const gone = await client.callTool({ name: "get_session", arguments: { code } });
@@ -278,5 +286,185 @@ describe("Discord command and upload form (built and validated by discord.js; th
     for (const id of ["you", "opponent"]) expect(j).toMatch(new RegExp(`"custom_id":"${id}"[^}]*"min_values":1[^}]*"max_values":1|"min_values":1[^}]*"custom_id":"${id}"`));
     expect(j.match(/"file_types":\[".json"\]/g)).toHaveLength(2);
     expect(j.match(/"required":true/g)).toHaveLength(2);
+  });
+});
+
+describe("Build versions (zer0, 2026-11-30: edits saved under the code, never handed to the AI)", () => {
+  const withVig = (b: Build, vig: number): Build => ({ ...b, stats: { ...b.stats, vig } });
+  it("fingerprint: stable, ignores the name, changes with one stat point", () => {
+    expect(buildFingerprint(B1)).toMatch(/^[0-9a-f]{8}$/);
+    expect(buildFingerprint({ ...B1, name: "renamed" })).toBe(buildFingerprint(B1));
+    expect(buildFingerprint(JSON.parse(JSON.stringify(B1)))).toBe(buildFingerprint(B1));
+    expect(buildFingerprint(withVig(B1, B1.stats.vig - 1))).not.toBe(buildFingerprint(B1));
+  });
+  it("saveVersion: next number, becomes the latest, older ones stay; v1 is never dropped past the cap", () => {
+    const s = new SessionStore();
+    const { code } = s.upload("u1", B1, B2);
+    const v2 = s.saveVersion(code, "you", withVig(B1, 50), 1, ["vig 50"]);
+    expect(v2).toMatchObject({ version: 2, parent: 1, changes: ["vig 50"] });
+    expect(s.build(code, "you").stats.vig).toBe(50);
+    expect(s.version(code, "you").version).toBe(2);
+    expect(s.version(code, "you", 1).build.stats.vig).toBe(B1.stats.vig);
+    expect(s.version(code, "opponent").version).toBe(1);
+    expect(s.buildCount).toBe(3);
+    for (let i = 0; i < MAX_VERSIONS + 5; i++) s.saveVersion(code, "you", withVig(B1, 30 + (i % 20)), 1, [`vig ${30 + (i % 20)}`]);
+    const kept = s.get(code).versions.you;
+    expect(kept).toHaveLength(MAX_VERSIONS);
+    expect(kept[0]!.version).toBe(1);
+    expect(kept[kept.length - 1]!.version).toBe(MAX_VERSIONS + 7); // numbers are never reused
+    expect(() => s.version(code, "you", 2)).toThrow(/has no v2\. Kept versions: v1, v9/);
+    expect(() => s.version(code, "you", 2)).toThrow(SessionError);
+  });
+});
+
+describe("MCP tools by code only, with versions", () => {
+  const Text = (r: unknown) => (r as { content: { text: string }[] }).content;
+  const J = (r: unknown) => JSON.parse(Text(r)[1]!.text);
+  const connect = async (opts: Parameters<typeof createServer>[0]) => {
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await createServer(opts).connect(st);
+    const client = new Client({ name: "t", version: "0" });
+    await client.connect(ct);
+    return client;
+  };
+  // The hosted server runs tools on workers; this dispatch runs the same handlers in-process, so the post-processing is the hosted path.
+  const handlers = toolHandlers();
+  const dispatch = async (tool: string, args: Record<string, unknown>) => handlers.get(tool)!(args);
+  const hp = async (client: Client, build: string) => J(await client.callTool({ name: "build_summary", arguments: { build } })).loadouts[0].maxHp;
+
+  it("full builds are refused on the hosted server, in any argument; the instructions say why", async () => {
+    const store = new SessionStore();
+    const { code } = store.upload("u1", B1, B2);
+    const client = await connect({ sessions: store, dispatch });
+    for (const args of [{ build: B1 }, { build: exported164 }, { build: JSON.stringify(B1) }]) {
+      const r = await client.callTool({ name: "build_summary", arguments: args });
+      expect(r.isError).toBe(true);
+      expect(Text(r)[0]!.text).toMatch(/build: this server takes builds only by code/);
+    }
+    const mixed = await client.callTool({ name: "compute_hit", arguments: { buildA: code, buildB: B2, attackA: { attack: "1h R1 1" } } });
+    expect(Text(mixed)[0]!.text).toMatch(/takes builds only by code/);
+    expect(client.getInstructions()).toMatch(/never keep, rebuild or paste a full build/);
+    expect(client.getInstructions()).toMatch(/call edit_build with the code: it saves a new version/);
+    const tools = (await client.listTools()).tools;
+    expect(tools.find((t) => t.name === "compute_hit")!.inputSchema.properties!.buildA).toMatchObject({ description: expect.stringMatching(/Full builds aren't accepted/) });
+    await client.close();
+  });
+
+  it("edit_build by code saves v2; the bare code then uses it; v1 stays reachable; editing from v1 branches to v3", async () => {
+    const store = new SessionStore();
+    const { code } = store.upload("u1", B1, B2);
+    const client = await connect({ sessions: store, dispatch });
+    const before = await hp(client, code);
+    const e1 = await client.callTool({ name: "edit_build", arguments: { code, edits: { addStats: { vig: -2, dex: 2 } } } });
+    expect(e1.isError).toBeFalsy();
+    expect(Text(e1)[0]!.text).toMatch(new RegExp(`Saved as ${code} you v2 \\(edited from v1\\)\\. The bare code now uses v2`));
+    expect(Text(e1)[0]!.text).toMatch(new RegExp(`Builds used: build = ${code} you v1 \\([0-9a-f]{8}\\)\\n\\nData: Emilia`));
+    expect(J(e1).saved).toMatchObject({ code, role: "you", version: 2, from: 1 });
+    expect(await hp(client, code)).toBeLessThan(before);
+    expect(await hp(client, `${code} you v1`)).toBe(before);
+    expect(await hp(client, `${code} v2`)).toBe(await hp(client, code));
+    // Branch from the upload, not from v2: v3's parent is v1 and it only has the str change.
+    const e2 = await client.callTool({ name: "edit_build", arguments: { build: `${code} you v1`, edits: { addStats: { str: 1 } } } });
+    expect(J(e2).saved).toMatchObject({ version: 3, from: 1 });
+    expect(store.version(code, "you").build.stats).toMatchObject({ vig: B1.stats.vig, str: B1.stats.str + 1, dex: B1.stats.dex });
+    // The opponent's build versions on its own.
+    const e3 = await client.callTool({ name: "edit_build", arguments: { build: `${code} opponent`, edits: { addStats: { vig: 1 } } } });
+    expect(J(e3).saved).toMatchObject({ role: "opponent", version: 2, from: 1 });
+    const gs = Text(await client.callTool({ name: "get_session", arguments: { code } }))[0]!.text;
+    expect(gs).toMatch(/You v1: .* — uploaded\nYou v2: .* — from v1: vig: 97 → 95; dex: 56 → 58\nYou v3 \(latest\): .* — from v1: str: 18 → 19\n/);
+    expect(gs).toMatch(/Opponent v2 \(latest\)/);
+    // A version that isn't kept is a clear error naming the kept ones.
+    const bad = await client.callTool({ name: "build_summary", arguments: { build: `${code} you v9` } });
+    expect(Text(bad)[0]!.text).toMatch(/has no v9\. Kept versions: v1, v2, v3/);
+    await client.close();
+  });
+
+  it("nothing is saved by an edit that changes nothing, by what_if, or by the optimizers", async () => {
+    const store = new SessionStore();
+    const { code } = store.upload("u1", B1, B2);
+    const client = await connect({ sessions: store, dispatch });
+    await client.callTool({ name: "edit_build", arguments: { code, edits: {} } });
+    await client.callTool({ name: "what_if", arguments: { code, edits: { addStats: { vig: -2, dex: 2 } } } });
+    await client.callTool({ name: "optimize_stats", arguments: { code, free: ["vig", "dex"] } });
+    expect(store.get(code).versions.you).toHaveLength(1);
+    await client.close();
+  });
+
+  it("no result carries a full build: only fingerprints (get_session, edit_build, build_summary, what_if, optimizers, fix_legality)", async () => {
+    const store = new SessionStore();
+    const { code } = store.upload("u1", B1, B2);
+    const client = await connect({ sessions: store, dispatch });
+    const calls = [
+      { name: "get_session", arguments: { code } },
+      { name: "edit_build", arguments: { code, edits: { addStats: { vig: -1, dex: 1 } } } },
+      { name: "build_summary", arguments: { code } },
+      { name: "what_if", arguments: { code, edits: { addStats: { vig: -2, dex: 2 } } } },
+      { name: "optimize_stats", arguments: { code, free: ["vig", "dex"] } },
+      { name: "fix_legality", arguments: { code } },
+    ];
+    for (const c of calls) {
+      const r = await client.callTool(c);
+      expect(r.isError, c.name).toBeFalsy();
+      const all = Text(r).map((t) => t.text).join("\n");
+      expect(all, c.name).not.toMatch(/"rightHand"/);
+    }
+    const opt = J(await client.callTool({ name: "optimize_stats", arguments: { code, free: ["vig", "dex"] } }));
+    expect(opt.results[0].build).toEqual({ fingerprint: expect.stringMatching(/^[0-9a-f]{8}$/) });
+    await client.close();
+  });
+
+  it("the fingerprint a result reports is the one get_session lists for that version", async () => {
+    const store = new SessionStore();
+    const { code } = store.upload("u1", B1, B2);
+    const client = await connect({ sessions: store, dispatch });
+    const gs = J(await client.callTool({ name: "get_session", arguments: { code } }));
+    const r = J(await client.callTool({ name: "compute_hit", arguments: { code, attackA: { attack: "1h R1 1" }, ignoreRules: true } }));
+    expect(r.buildsUsed[0].fingerprint).toBe(gs.you[0].fingerprint);
+    expect(r.buildsUsed[1].fingerprint).toBe(gs.opponent[0].fingerprint);
+    await client.close();
+  });
+});
+
+describe("list_inventory over MCP (D23)", () => {
+  const Text = (r: unknown) => (r as { content: { text: string }[] }).content;
+  const connect = async (opts: Parameters<typeof createServer>[0]) => {
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await createServer(opts).connect(st);
+    const client = new Client({ name: "t", version: "0" });
+    await client.connect(ct);
+    return client;
+  };
+  const ok = (text: string, name: string) => ({ text, sizeBytes: text.length, name });
+  it("the upload keeps both inventories (deduplicated) and says so; the tool lists yours or the opponent's by code", async () => {
+    resetCooldowns();
+    const ctx = { data: loadGameData(), ruleset: loadLadderRuleset(), store: new SessionStore() };
+    const up = uploadPairCommand(ctx, "u1", { you: ok(exported164, "a.json"), opponent: ok(exported138, "b.json") });
+    expect(up.text).toMatch(/Inventory — you: 30 weapons, 42 talismans, 18 armour pieces \(unique\); opponent: \d+ weapons/);
+    const { code } = ctx.store.ofOwner("u1")!;
+    const client = await connect({ sessions: ctx.store });
+    const mine = await client.callTool({ name: "list_inventory", arguments: { code, kind: "weapons" } });
+    expect(mine.isError).toBeFalsy();
+    const text = Text(mine)[0]!.text;
+    expect(text).toMatch(/Weapons \(30\):\n  Falx ×150 — /);
+    expect(text).toMatch(/  Nagakiba ×68 — Katana; str \d+ \/ dex \d+/);
+    expect(text).not.toMatch(/Armour:|Talismans/);
+    expect(Text(mine).map((t) => t.text).join("").length).toBeLessThan(9000); // vs ~112 KB of grid in the export
+    const opp1 = Text(await client.callTool({ name: "list_inventory", arguments: { code, role: "opponent", kind: "talismans" } }))[0]!.text;
+    const opp2 = Text(await client.callTool({ name: "list_inventory", arguments: { code: `${code} opponent`, kind: "talismans" } }))[0]!.text;
+    expect(opp1).toMatch(new RegExp(`^${code} opponent's inventory`));
+    expect(opp2).toBe(opp1);
+    await client.close();
+  });
+  it("a code without inventory says to upload again; the hosted server won't read an export; locally the export works", async () => {
+    const store = new SessionStore();
+    const { code } = store.upload("u1", B1, B2);
+    const hosted = await connect({ sessions: store });
+    expect(Text(await hosted.callTool({ name: "list_inventory", arguments: { code } }))[0]!.text).toMatch(/has no inventory for your build.*Upload the planner exports again/);
+    expect(Text(await hosted.callTool({ name: "list_inventory", arguments: { plannerExport: exported164 } }))[0]!.text).toMatch(/only from an uploaded code/);
+    await hosted.close();
+    const local = await connect(undefined);
+    const r = await local.callTool({ name: "list_inventory", arguments: { plannerExport: exported164, kind: "armour" } });
+    expect(Text(r)[0]!.text).toMatch(/^This build's inventory .*\nArmour:\n  head: /);
+    await local.close();
   });
 });

@@ -28,8 +28,10 @@ Add `--json` for machine output, `--breakdown` for the full calculation, `--igno
 
 ## MCP server
 
-The same tools in both modes (your AI sees the list when it connects). Builds are passed inline as JSON (planner export or the
-short neutral form that `build_summary` / `edit_build` return); nothing is stored.
+The same tools in both modes (your AI sees the list when it connects). Locally (stdio), builds are passed inline as JSON (planner
+export or the short neutral form that `build_summary` / `edit_build` return); nothing is stored. The hosted server takes builds only by
+code from the Discord bot (`K7QX-92MD`, `K7QX-92MD opponent`, `K7QX-92MD you v2`): `edit_build` with a code saves the edited build as a
+new version under that code, results show builds as fingerprints instead of full JSON, and every result names the builds it used.
 
 ### Local, stdio — Claude Code
 ```bash

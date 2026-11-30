@@ -315,6 +315,10 @@ export function resolveAttack(data: GameData, build: Build, choice: AttackChoice
     const r = tryHand(h);
     if (r) return r;
   }
+  // Paired (power stance) and Offhand attacks belong to the left hand; asking for one from the right is the common mistake.
+  if (choice.hand === "right" && /^(Offhand|Paired)\b/.test(choice.attack)) {
+    throw new EngineError(`"${choice.attack}" is a left-hand attack (Paired = power stance, Offhand = off-hand weapon): leave hand out or use hand "left".`, "unknown-attack");
+  }
   const available = listAttacks(data, build).flatMap((l) => l.attacks.map((a) => a.name)).slice(0, 12);
   throw new EngineError(`This build can't do "${choice.attack}". Some available attacks: ${available.join(", ")}… (use the attacks command for the full list).`, "unknown-attack");
 }

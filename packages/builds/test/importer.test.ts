@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { importPlannerBuild, loadBuild } from "@ertc/builds";
+import { importPlannerBuild, inventorySummary, loadBuild } from "@ertc/builds";
 import { loadGameData, loadLadderRuleset } from "@ertc/data";
 
 const data = loadGameData("1.17");
@@ -157,3 +157,23 @@ describe("zer0's 2026-11-27 exports (fixtures/golden/summary.json builds)", () =
   });
 });
 
+
+describe("inventorySummary (D23: unique items with counts, never the grid)", () => {
+  const exported = readFileSync(ROOT + "fixtures/builds/planner-exports/dextra-erpvp-164.json", "utf8");
+  it("dedupes zer0's Dextra 164 export: 495 weapon slots → 30 weapons, 100 talisman slots → 42", () => {
+    const inv = inventorySummary(exported);
+    expect(inv.weapons).toHaveLength(30);
+    expect(inv.weapons.slice(0, 3)).toEqual([{ name: "Falx", count: 150 }, { name: "Sword of Night", count: 150 }, { name: "Nagakiba", count: 68 }]);
+    expect(inv.weapons.reduce((n, w) => n + w.count, 0)).toBe(495);
+    expect(inv.talismans).toHaveLength(42);
+    expect([inv.armour.head.length, inv.armour.body.length, inv.armour.arms.length, inv.armour.legs.length]).toEqual([6, 5, 4, 3]);
+  });
+  it("keeps names and counts only: no order, slots, infusions or ids", () => {
+    const text = JSON.stringify(inventorySummary(exported));
+    for (const field of ["order", "equipIndex", "infusion", "hex_id", "weaponArt"]) expect(text).not.toContain(field);
+    expect(text.length).toBeLessThan(4500);
+  });
+  it("a neutral build has no inventory: a clear error, which the upload turns into a note", () => {
+    expect(() => inventorySummary(golden["dex-shamshir-125"])).toThrow(/Not a valid planner build export/);
+  });
+});

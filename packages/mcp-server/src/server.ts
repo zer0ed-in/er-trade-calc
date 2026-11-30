@@ -1,8 +1,9 @@
-// MCP server (docs/06): thin wrapper over the engine API. Builds come inline as JSON in tool arguments; nothing is stored.
+// MCP server (docs/06): thin wrapper over the engine API. Locally (stdio) builds come inline as JSON in tool arguments. On the hosted
+// server builds come only by session code (Discord uploads, versions saved by edit_build), and results never carry full builds.
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { loadBuild } from "@ertc/builds";
-import { CODE_PATTERN, SessionError, type Role, type SessionStore } from "./sessions.ts";
+import { inventorySummary, loadBuild } from "@ertc/builds";
+import { buildFingerprint, CODE_PATTERN, normaliseCode, SessionError, type Role, type SessionStore } from "./sessions.ts";
 import { Busy } from "./limiter.ts";
 import { findFormulaSection, formulaSections, loadGameData, loadLadderRuleset } from "@ertc/data";
 import {
@@ -13,6 +14,7 @@ import {
   armourVsOpponent, frameDataTool, matchupReport, renderArmourVs, renderFrameData, renderMatchup, renderStatusProcs, renderTradeTiming, renderWhatIf,
   statusProcs, tradeTiming, whatIf,
   bestInfusion, fixLegality, optimizeStats, optimizeTalismans, rankWeapons, renderFixLegality, renderOptimize,
+  INVENTORY_KINDS, inventoryListing, renderInventory,
 } from "@ertc/engine";
 
 const NEVER_INVENT =
@@ -26,31 +28,44 @@ const buildInput = z
   .describe("A build. Usually leave this out and pass `code` instead: the code fills your build and your opponent's automatically. To pick one of a code's builds here: \"K7QX-92MD you\" or \"K7QX-92MD opponent\". Also accepted: the JSON exported from Emilia's ER Build Planner (object, JSON string or base64), or a neutral build {class, stats{vig,mnd,end,str,dex,int,fth,arc}, rightHand[{weapon,infusion,upgrade,ashOfWar?}], armour{head,body,arms,legs}, talismans[], buffs[]}.");
 
 /**
- * A session code, as text or {code, role}: "NBU6-7VAW", "nbu67vaw", "NBU6-7VAW you", "NBU6-7VAW opponent" (also "me"/"opp", "1"/"2").
+ * A session code, as text or {code, role, version}: "NBU6-7VAW", "nbu67vaw", "NBU6-7VAW you", "NBU6-7VAW opponent" (also "me"/"opp",
+ * "1"/"2"), and a saved version: "NBU6-7VAW you v2", "NBU6-7VAW v3" (no version = the latest).
  * zer0, 2026-11-28: ChatGPT passed the bare code as the build and got a confusing "not JSON" error. The text form is short by design
  * (code + at most a 20-character role word), so a planner export string can never be mistaken for a code. No role = the role of the
  * argument it's in (build/buildA/attacker = you; buildB/opponent/defender = opponent).
  */
-function sessionRef(v: unknown): { code: string; role?: Role } | undefined {
+function sessionRef(v: unknown): { code: string; role?: Role; version?: number } | undefined {
   const roleWord = (w: unknown): Role | undefined => {
     const x = String(w ?? "").trim().toLowerCase().replace(/^slot\s*/, "");
     if (["you", "me", "my", "mine", "my build", "your build", "1"].includes(x)) return "you";
     if (["opponent", "opp", "them", "enemy", "opponent's build", "2"].includes(x)) return "opponent";
     return undefined;
   };
+  const versionOf = (w: unknown): number | undefined => {
+    if (w === undefined || w === null || w === "") return undefined;
+    const n = Number(String(w).trim().replace(/^v(?:ersion)?\s*/i, ""));
+    if (!Number.isInteger(n) || n < 1) throw new EngineError(`"${String(w)}" isn't a version: use a number like 2 or "v2".`, "invalid-option");
+    return n;
+  };
   if (v && typeof v === "object" && "code" in v && !("stats" in v)) {
-    const x = v as { code: unknown; role?: unknown; slot?: unknown };
+    const x = v as { code: unknown; role?: unknown; slot?: unknown; version?: unknown };
     const role = roleWord(x.role ?? x.slot);
-    return { code: String(x.code), ...(role && { role }) };
+    const version = versionOf(x.version);
+    return { code: String(x.code), ...(role && { role }), ...(version && { version }) };
   }
   if (typeof v !== "string") return undefined;
   const m = /^\s*([a-z0-9]{4})-?([a-z0-9]{4})(?:\s*[:/#,]\s*|\s+)?([\w .'-]{0,20}?)\s*$/i.exec(v);
   const code = m && `${m[1]}-${m[2]}`.toUpperCase();
   if (!m || !code || !CODE_PATTERN.test(code)) return undefined;
   if (!m[3]) return { code };
-  const role = roleWord(m[3]);
-  if (!role) throw new EngineError(`"${m[3]}" isn't one of the code's builds: use "${code} you" or "${code} opponent".`, "invalid-option");
-  return { code, role };
+  // A trailing "v2" / "version 2" picks a saved version; what's left (if anything) is the role.
+  const vm = /^(.*?)\s*\bv(?:ersion)?\s*(\d+)$/i.exec(m[3]);
+  const version = vm ? versionOf(vm[2]) : undefined;
+  const word = vm ? vm[1]! : m[3];
+  if (!word) return { code, ...(version && { version }) };
+  const role = roleWord(word);
+  if (!role) throw new EngineError(`"${word}" isn't one of the code's builds: use "${code} you" or "${code} opponent" (add " v2" for a saved version).`, "invalid-option");
+  return { code, role, ...(version && { version }) };
 }
 
 const attackInput = z.object({
@@ -117,10 +132,21 @@ function guard(fn: () => ToolResult): ToolResult {
   }
 }
 
+/** A stored build a tool call used, by the argument it filled (shown with every hosted result). */
+interface UsedBuild { arg: string; code: string; role: Role; version: number; fingerprint: string }
+
+const isBuild = (v: unknown): v is Build => !!v && typeof v === "object" && "stats" in v && "rightHand" in v && "class" in v;
+/** Every full build anywhere in a result becomes {fingerprint}: same id the code's versions show, a few bytes instead of ~2 KB each. */
+const stripBuilds = (v: unknown): unknown =>
+  Array.isArray(v) ? v.map(stripBuilds)
+  : isBuild(v) ? { fingerprint: buildFingerprint(v) }
+  : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, stripBuilds(x)]))
+  : v;
+
 export type ToolResultT = ToolResult;
 export type ToolHandler = (args: Record<string, unknown>) => ToolResult;
 /** Tools that stay on the main thread (they need the session store or are trivial). */
-const MAIN_THREAD_TOOLS = new Set(["get_session", "list_assumptions", "explain_formula"]);
+const MAIN_THREAD_TOOLS = new Set(["get_session", "list_inventory", "list_assumptions", "explain_formula"]);
 /** Argument keys that hold a build, and the role a session code fills them with (zer0, 2026-11-28: always you vs opponent). */
 const BUILD_ROLES: Record<string, Role> = { build: "you", buildA: "you", attacker: "you", buildB: "opponent", opponent: "opponent", defender: "opponent" };
 
@@ -159,33 +185,74 @@ function buildTools(opts: ServerOptions): { server: McpServer; handlers: Map<str
     (opts.uploadHelpUrl
       ? `No code yet? Add ER Trade Calc to Discord (${opts.uploadHelpUrl}), run /ertc build upload with your planner export and your opponent's, then give your AI the code. `
       : "") +
-    "A build can also be passed directly (planner export JSON or a neutral build, e.g. from edit_build).", "invalid-option");
+    (opts.sessions ? "" : "A build can also be passed directly (planner export JSON or a neutral build, e.g. from edit_build)."), "invalid-option");
 
   // How a player gets a code, in the instructions the AI reads before calling anything (zer0's test 7.1: ChatGPT asked for a code
   // without saying how to get one, because no tool had been called yet).
   const howToGetCode = `To get a code: add the ER Trade Calc app in Discord${opts.uploadHelpUrl ? ` (${opts.uploadHelpUrl})` : ""}, run /ertc build upload, upload your planner export and your opponent's (Emilia's ER Build Planner → Export and save), then give the code to your AI.`;
-  const server = new McpServer({ name: "er-trade-calc", version: "1.0.0" }, { instructions: `Elden Ring PvP trade calculator (ERPvP ladder, PC, patch ${ctx.data.patch}). ${NEVER_INVENT} Builds come from the er-trade-calc Discord bot: the user uploads their build and their opponent's and gets a code like K7QX-92MD. Pass it as \`code\` to any tool: it fills the user's build and the opponent's (call get_session to see them). For a tool about one build, the code gives the user's build; for the opponent's use build: "K7QX-92MD opponent". If the user has no code yet, tell them exactly this: ${howToGetCode} ${CREDIT_LINE}` });
+  // zer0, 2026-11-30: ChatGPT read the builds once, then rebuilt them from earlier results and pasted them into every call. The code
+  // expired unnoticed, tokens went up, and a rebuilt build can silently differ from the upload. Hosted: code only, edits saved as versions.
+  const codeOnly = opts.sessions
+    ? "Always pass the code; never keep, rebuild or paste a full build (the server refuses them). To change a build, call edit_build with the code: it saves a new version (e.g. K7QX-92MD you v2) and the bare code then means the latest version. Name a version to start from or compare an older one (\"K7QX-92MD you v1\"); get_session lists them. Every result ends with the builds it used (code, version, fingerprint). If a code has expired, ask the user to upload again. "
+    : "";
+  const server = new McpServer({ name: "er-trade-calc", version: "1.0.0" }, { instructions: `Elden Ring PvP trade calculator (ERPvP ladder, PC, patch ${ctx.data.patch}). ${NEVER_INVENT} Builds come from the er-trade-calc Discord bot: the user uploads their build and their opponent's and gets a code like K7QX-92MD. Pass it as \`code\` to any tool: it fills the user's build and the opponent's (call get_session to see them). For a tool about one build, the code gives the user's build; for the opponent's use build: "K7QX-92MD opponent". ${codeOnly}If the user has no code yet, tell them exactly this: ${howToGetCode} ${CREDIT_LINE}` });
   const handlers = new Map<string, ToolHandler>();
   /**
    * Before a tool runs (on the main thread, where the session store lives): `code` fills every build argument the caller left out with
    * its role (you / opponent); codes given as a build argument are swapped for the stored build; missing required builds are an error
    * that tells the AI how to get a code.
    */
-  const prepare = (args: Record<string, unknown>, buildKeys: string[], required: string[]): Record<string, unknown> => {
-    if (!buildKeys.length) return args;
+  const prepare = (args: Record<string, unknown>, buildKeys: string[], required: string[]): { args: Record<string, unknown>; used: UsedBuild[] } => {
+    if (!buildKeys.length) return { args, used: [] };
     const { code, ...out } = args;
+    const used: UsedBuild[] = [];
     for (const k of buildKeys) if (out[k] === undefined && typeof code === "string" && code.trim()) out[k] = { code, role: BUILD_ROLES[k] };
     for (const k of buildKeys) {
       const ref = sessionRef(out[k]);
-      if (!ref) continue;
+      if (!ref) {
+        if (opts.sessions && out[k] !== undefined) throw new EngineError(
+          `${k}: this server takes builds only by code ("K7QX-92MD", "K7QX-92MD opponent", "K7QX-92MD you v2"), not as a full build. ` +
+          "Pass the code; to change a build, call edit_build with the code (it saves a new version). " + howToGetCode, "invalid-option");
+        continue;
+      }
       if (!opts.sessions) throw new EngineError("Session codes only work on the hosted server; pass the build itself here.", "invalid-option");
       const role = ref.role ?? BUILD_ROLES[k]!;
-      const stored = opts.sessions.build(ref.code, role);
-      out[k] = { ...structuredClone(stored), name: stored.name ?? (role === "you" ? "your build" : "opponent's build") };
+      const v = opts.sessions.version(ref.code, role, ref.version);
+      used.push({ arg: k, code: normaliseCode(ref.code), role, version: v.version, fingerprint: v.fingerprint });
+      out[k] = { ...structuredClone(v.build), name: v.build.name ?? (role === "you" ? "your build" : "opponent's build") };
     }
     const missing = required.filter((k) => out[k] === undefined);
     if (missing.length) throw noBuilds(missing);
-    return out;
+    return { args: out, used };
+  };
+
+  /**
+   * Hosted only, after a tool ran: edit_build's result is saved as the next version; every full build in the result JSON becomes its
+   * fingerprint (the AI refers to builds by code, so sending them back is wasted tokens and invites rebuilding them); and the text and
+   * JSON say which builds were used. Stdio results are left as they are.
+   */
+  const finish = (name: string, result: ToolResult, used: UsedBuild[]): ToolResult => {
+    if (!opts.sessions || result.isError) return result;
+    const [summary, data, ...rest] = result.content;
+    if (!summary) return result;
+    let json: Record<string, unknown> | undefined;
+    try { json = data ? JSON.parse(data.text) : undefined; } catch { json = undefined; } // a plain-text second part stays as it is
+    const lines: string[] = [];
+    let saved: (UsedBuild & { from: number }) | undefined;
+    if (name === "edit_build" && json && isBuild(json.build) && Array.isArray(json.changes) && json.changes.length) {
+      const from = used.find((u) => u.arg === "build")!;
+      const v = opts.sessions.saveVersion(from.code, from.role, json.build, from.version, json.changes as string[]);
+      saved = { ...from, version: v.version, fingerprint: v.fingerprint, from: from.version };
+      lines.push(`Saved as ${from.code} ${from.role} v${v.version} (edited from v${from.version}). The bare code now uses v${v.version}; older versions stay available as "${from.code} ${from.role} v<n>".`);
+    }
+    if (used.length) lines.push(`Builds used: ${used.map((u) => `${u.arg} = ${u.code} ${u.role} v${u.version} (${u.fingerprint})`).join(" · ")}`);
+    if (!lines.length && !json) return result;
+    const block = lines.join("\n");
+    const at = summary.text.lastIndexOf(CREDIT_LINE);
+    const text = !block ? summary.text : at >= 0 ? `${summary.text.slice(0, at)}${block}\n\n${summary.text.slice(at)}` : `${summary.text}\n${block}`;
+    const content: ToolResult["content"] = [{ type: "text", text }];
+    if (data) content.push(json ? { type: "text", text: JSON.stringify({ ...(stripBuilds(json) as object), ...(used.length && { buildsUsed: used }), ...(saved && { saved }) }) } : data);
+    return { ...result, content: [...content, ...rest] };
   };
   // Registers a tool: runs it here, or (hosted, with dispatch) on a worker after `prepare` swapped session codes for builds.
   // Tools that take builds also get an optional `code`, and their build arguments become optional (a code can fill them).
@@ -196,22 +263,27 @@ function buildTools(opts: ServerOptions): { server: McpServer; handlers: Map<str
     const required = buildKeys.filter((k) => !shape[k]!.safeParse(undefined).success);
     const inputSchema: Record<string, z.ZodType> = { ...shape };
     if (buildKeys.length) {
-      for (const k of buildKeys) inputSchema[k] = shape[k]!.optional();
+      for (const k of buildKeys) inputSchema[k] = opts.sessions
+        ? shape[k]!.optional().describe(`A build by code. Usually leave this out and pass \`code\`. To pick one here: "K7QX-92MD you", "K7QX-92MD opponent", or a saved version "K7QX-92MD you v2" (no version = the latest). Full builds aren't accepted on this server.`)
+        : shape[k]!.optional();
       inputSchema.code = z.string().optional().describe(`The code from the er-trade-calc Discord bot (e.g. "K7QX-92MD"). It fills the builds left out here: your build (build / buildA / attacker) and your opponent's (opponent / buildB / defender). No code yet? ${howToGetCode}`);
     }
     const dispatch = opts.dispatch;
     const handler = async (args: Record<string, unknown>) => {
-      let prepared: Record<string, unknown>;
+      let prepared: { args: Record<string, unknown>; used: UsedBuild[] };
       try { prepared = prepare(args, buildKeys, required); } catch (e) { return guard(() => { throw e; }); }
-      if (!dispatch || MAIN_THREAD_TOOLS.has(name)) return fn(prepared as never);
+      if (!dispatch || MAIN_THREAD_TOOLS.has(name)) return guard(() => finish(name, fn(prepared.args as never), prepared.used));
+      let result: ToolResult;
       try {
-        return await dispatch(name, prepared);
+        result = await dispatch(name, prepared.args);
       } catch (e) {
         // Queue full / waited too long: a clear, retryable tool error. Anything else (worker crash, timeout): log it all, say little.
         if (e instanceof Busy) return { content: [{ type: "text" as const, text: `Error (busy): ${e.message}` }], isError: true };
         console.error(`${name} failed on a worker:`, e);
         return { content: [{ type: "text" as const, text: `Error (internal): the calculation failed (${(e as Error).message}). Try again; if it keeps failing, the inputs may be too large.` }], isError: true };
       }
+      // Saving an edit can still fail here (the session expired during the calculation): a session error, not a crash.
+      return guard(() => finish(name, result, prepared.used));
     };
     server.registerTool(name, { ...def, inputSchema }, handler as never);
   };
@@ -305,7 +377,7 @@ function buildTools(opts: ServerOptions): { server: McpServer; handlers: Map<str
 
   register(
     "list_assumptions",
-    { title: "List assumptions", description: "Every assumption (A1–A14) with status (assumed/confirmed), so answers can be caveated. Results name the unconfirmed ones they used in assumptionsUsed.", inputSchema: {} },
+    { title: "List assumptions", description: "Every assumption (A1–A15) with status (assumed/confirmed), so answers can be caveated. Results name the unconfirmed ones they used in assumptionsUsed.", inputSchema: {} },
     () => guard(() => {
       const list = apiAssumptions();
       return respond(list.map((a) => `${a.id} [${a.status}] ${a.question} — ${a.reason}`).join("\n"), { assumptions: list, patch: ctx.data.patch, assumptionsUsed: [], credit: CREDIT_LINE });
@@ -316,23 +388,66 @@ function buildTools(opts: ServerOptions): { server: McpServer; handlers: Map<str
     "get_session",
     {
       title: "Builds from a session code",
-      description: "The two builds behind a code from the er-trade-calc Discord bot (/ertc build upload), e.g. \"K7QX-92MD\": the user's build (you) and their opponent's. Any other tool takes the same code as `code` and fills both builds itself. Codes expire after a period without use.",
+      description: "The two builds behind a code from the er-trade-calc Discord bot (/ertc build upload), e.g. \"K7QX-92MD\": the user's build (you) and their opponent's, with every saved version (v1 = the upload; edit_build adds more) and what changed in each. A summary, not the full builds: any other tool takes the same code as `code` and fills both builds itself. Codes expire after a period without use.",
       inputSchema: { code: z.string().describe("e.g. K7QX-92MD") },
     },
     (args) => guard(() => {
       if (!opts.sessions) throw new EngineError("Session codes only work on the hosted server.", "invalid-option");
       const s = opts.sessions.get(args.code);
       const expires = new Date(opts.sessions.expiresAt(s)).toISOString();
-      const line = (who: string, b: Build) => `${who}: ${b.name ?? "build"} (${b.class}, RL ${runeLevel(ctx.data, b)})`;
+      // No full builds here (zer0, 2026-11-30): they were what the AI copied and pasted back. Name, class, RL and the change log are
+      // enough to talk about a build; the numbers come from the tools.
+      const versions = (role: Role) => s.versions[role].map((v, i, all) => ({
+        version: v.version, fingerprint: v.fingerprint, name: v.build.name ?? null, class: v.build.class, runeLevel: runeLevel(ctx.data, v.build),
+        ...(v.parent !== undefined && { editedFrom: v.parent }), changes: v.changes, createdAt: new Date(v.createdAt).toISOString(), latest: i === all.length - 1,
+      }));
+      const lines = (who: string, role: Role) => versions(role).map((v) =>
+        `${who} v${v.version}${v.latest ? " (latest)" : ""}: ${v.name ?? "build"} (${v.class}, RL ${v.runeLevel}, fingerprint ${v.fingerprint})` +
+        (v.editedFrom !== undefined ? ` — from v${v.editedFrom}: ${v.changes.join("; ")}` : " — uploaded"));
       const text = [
         `Code ${s.code}.`,
-        line("You", s.you),
-        line("Opponent", s.opponent),
-        `Pass code "${s.code}" to any tool; it fills both builds. For a one-build tool it means your build; for the opponent's use build: "${s.code} opponent".`,
+        ...lines("You", "you"),
+        ...lines("Opponent", "opponent"),
+        `Pass code "${s.code}" to any tool; it fills both builds with their latest versions. For a one-build tool it means your build; for the opponent's use build: "${s.code} opponent". For an older version: "${s.code} you v1".`,
         `Expires ${expires} unless used again.`,
         "", CREDIT_LINE,
       ].join("\n");
-      return respond(text, { code: s.code, you: s.you, opponent: s.opponent, expiresAt: expires, meta: resultMeta(ctx.data.patch, []) });
+      return respond(text, { code: s.code, you: versions("you"), opponent: versions("opponent"), expiresAt: expires, meta: resultMeta(ctx.data.patch, []) });
+    }),
+  );
+
+  register(
+    "list_inventory",
+    {
+      title: "What a player owns",
+      description: "Unique weapons (with category, stat requirements, somber), armour per slot and talismans in a player's inventory, each once with a count (×n copies). For questions like \"what could replace my Nagakiba with lower strength?\": pick candidates here, then rank them with rank_weapons (weapons: their names). Works for your build and the opponent's. Not for swap layouts or inventory grids.",
+      inputSchema: {
+        code: z.string().optional().describe("The code from the er-trade-calc Discord bot, e.g. \"K7QX-92MD\" (or \"K7QX-92MD opponent\")."),
+        role: z.enum(["you", "opponent"]).optional().describe("Whose inventory (default you)."),
+        kind: z.enum(INVENTORY_KINDS).optional().describe("weapons | armour | talismans | all (default all)."),
+        plannerExport: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Local server only: the planner export itself (the hosted server uses the code)."),
+      },
+    },
+    (args) => guard(() => {
+      let inv;
+      let who: string;
+      if (opts.sessions) {
+        if (args.plannerExport !== undefined) throw new EngineError("This server reads inventories only from an uploaded code: pass `code`. " + howToGetCode, "invalid-option");
+        const ref = args.code ? sessionRef(args.code) : undefined;
+        if (!ref) throw new EngineError(`Pass \`code\` (e.g. "K7QX-92MD"). ${howToGetCode}`, "invalid-option");
+        const role: Role = args.role ?? ref.role ?? "you";
+        const s = opts.sessions.get(ref.code);
+        inv = s.inventory[role];
+        if (!inv) throw new EngineError(`${s.code} has no inventory for ${role === "you" ? "your build" : "the opponent's build"}: it was uploaded before inventories were kept, or from a file that isn't a planner export. Upload the planner exports again with /ertc build upload.`, "invalid-option");
+        who = `${s.code} ${role === "you" ? "your" : "opponent's"}`;
+      } else {
+        if (args.code) throw new EngineError("Session codes only work on the hosted server; pass plannerExport here.", "invalid-option");
+        if (args.plannerExport === undefined) throw new EngineError("Pass plannerExport: the planner's \"Export and save\" file.", "invalid-option");
+        inv = inventorySummary(args.plannerExport);
+        who = "This build's";
+      }
+      const r = inventoryListing(ctx.data, inv, args.kind ?? "all");
+      return respond(renderInventory(r, who), r);
     }),
   );
 
@@ -349,7 +464,13 @@ function buildTools(opts: ServerOptions): { server: McpServer; handlers: Map<str
   );
   const rollIn = z.enum(["Light", "Medium", "Heavy"]).optional().describe("Roll every loadout must stay in (default Medium: under 70%).");
   const statIn = z.enum(ARMOUR_STATS as unknown as [string, ...string[]]);
-  const REUSE = "The result's `build` is the neutral form: pass it to later calls instead of the planner export (much smaller).";
+  const REUSE = opts.sessions
+    ? "Results give builds as fingerprints, not full builds: refer to builds by code."
+    : "The result's `build` is the neutral form: pass it to later calls instead of the planner export (much smaller).";
+  const SAVES_VERSION = opts.sessions
+    ? " With a code, the edited build is saved as the next version of that build (\"K7QX-92MD you v2\") and the bare code then uses it. Start from an older version by naming it as build, e.g. \"K7QX-92MD you v1\"."
+    : "";
+  const KEEP_WITH_EDIT = opts.sessions ? " Saves nothing: to keep a change, call edit_build with the same edits." : "";
   const ladderNote = "Load and HP numbers count talismans (duel start).";
 
   register(
@@ -379,7 +500,7 @@ function buildTools(opts: ServerOptions): { server: McpServer; handlers: Map<str
     "edit_build",
     {
       title: "Edit a build",
-      description: `Change a build in plain terms: setStats/addStats (e.g. addStats {vig:-2, dex:2}), armour by slot, weapons by hand+slot (weapon/infusion/ash), talismans (replace all or swap one for another), tears, buffs, class. Returns the new build, what changed, rune level before/after, and warnings (requirements not met, ladder rules). ${REUSE}`,
+      description: `Change a build in plain terms: setStats/addStats (e.g. addStats {vig:-2, dex:2}), armour by slot, weapons by hand+slot (weapon/infusion/ash), talismans (replace all or swap one for another), tears, buffs, class. Returns the new build, what changed, rune level before/after, and warnings (requirements not met, ladder rules).${SAVES_VERSION} ${REUSE}`,
       inputSchema: {
         build: buildInput,
         edits: z.object({
@@ -525,7 +646,7 @@ function buildTools(opts: ServerOptions): { server: McpServer; handlers: Map<str
     "what_if",
     {
       title: "What if I change my build",
-      description: `The same matchup before and after a change to build A (edits as in edit_build, e.g. addStats {vig:-2, dex:2} or a different helm): damage dealt and taken per attack, attacks to kill, stagger changes, HP and poise. Returns the edited build. ${NEVER_INVENT}`,
+      description: `The same matchup before and after a change to build A (edits as in edit_build, e.g. addStats {vig:-2, dex:2} or a different helm): damage dealt and taken per attack, attacks to kill, stagger changes, HP and poise. Returns the edited build.${KEEP_WITH_EDIT} ${NEVER_INVENT}`,
       inputSchema: { buildA: buildInput, edits: editsIn, buildB: buildInput, loadoutA: loadoutIn.optional(), loadoutB: loadoutIn.optional(), attacksA: attacksIn, attacksB: attacksIn, scenario: scenarioIn },
     },
     (args) => guard(() => {

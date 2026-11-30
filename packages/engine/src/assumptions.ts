@@ -15,7 +15,7 @@ export interface Assumption<TChoice> {
 }
 
 // A10 (Kick fixed at 1 damage) was removed on 2026-11-13: Kick now comes from its AtkParam rows.
-export type AssumptionId = "A1" | "A2" | "A3" | "A4" | "A5" | "A6" | "A7" | "A8" | "A9" | "A11" | "A12" | "A13" | "A14";
+export type AssumptionId = "A1" | "A2" | "A3" | "A4" | "A5" | "A6" | "A7" | "A8" | "A9" | "A11" | "A12" | "A13" | "A14" | "A15";
 
 export type CounterHitModel = "pierce-negation-minus-points" | "pierce-damage-multiplier";
 
@@ -176,6 +176,17 @@ export const ASSUMPTIONS = {
       "The frame data gives the opponent's cancel frames (when they can dodge or block again: their recovery), but not when the punisher is free — that depends on how the hit was avoided (roll, whiff, block). So the window runs from the frame after the opponent's last active frame to their first dodge/block cancel, and the punisher's own recovery isn't counted.",
     source: "frame_data design, 2026-11-27 (cancel windows: FDE animation events)",
     tests: ["packages/engine/test/matchup.test.ts"],
+  },
+  A15: {
+    id: "A15",
+    question: "Paired (power-stance) attacks: which hand's weapon does each hit come from?",
+    choice: { everyHitUsesLeftWeapon: true, mainHandBuffs: "not-supported" },
+    alternative: { everyHitUsesLeftWeapon: false, perHitHand: "from animation data (not extracted)" },
+    status: "assumed",
+    reason:
+      "The data we have doesn't say which hand each hit of a paired string comes from: AtkParam hitSourceType is 0 on every paired hit, no AtkParam row name says left/right, and the FDE animation events give AttackIndex and BehaviorJudgeID but no hand (zer0, 2026-11-30). So every hit uses the left weapon's attack rating, which is exact when both hands hold the same weapon and infusion. A main-hand buff or grease can't be placed on the right hits without knowing which they are, so a paired attack with a buff active is refused as not supported instead of being shown without it.",
+    source: "investigation 2026-11-30 (AtkParam_Pc, BehaviorParam_PC, FDE animations); in-game check pending",
+    tests: ["packages/engine/test/optimize.test.ts"],
   },
 } as const satisfies Record<AssumptionId, Assumption<unknown>>;
 
