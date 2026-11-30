@@ -72,7 +72,7 @@ const attackInput = z.object({
   attack: z.string().describe("Planner attack name, e.g. \"2h R1 1\", \"1h R2 1 Release\", \"Storm Blade - Wind Slash 1\". Use list_attacks to get valid names."),
   hits: z.string().optional().describe("Which hits landed: all (default) | first | 1,2 | weapon | flat (aliases blade, wind, projectile)."),
   hand: z.enum(["right", "left"]).optional(),
-  slot: z.number().int().min(1).max(3).optional().describe("Weapon slot 1–3 in that hand (default 1)."),
+  slot: z.number().int().min(1).max(3).optional().describe("Weapon slot 1–3 in that hand (default 1). For a \"Paired\" (power-stance) attack leave hand and slot out: the calculator finds the pair in any slots and names it in the result. A weapon that pairs itself when two-handed (Pata, Backhand Blade) uses its \"2h\" attacks."),
   grip: z.enum(["1h", "2h"]).optional().describe("Grip while using a skill (ashes never get the 2H damage bonus)."),
 });
 
@@ -290,7 +290,7 @@ function buildTools(opts: ServerOptions): { server: McpServer; handlers: Map<str
 
   register(
     "list_attacks",
-    { title: "List attacks", description: `Attacks a build can perform, by hand and weapon slot, using the planner's attack names. Call this before compute_hit/compute_trade to get valid attack names. ${NEVER_INVENT}`, inputSchema: { build: buildInput } },
+    { title: "List attacks", description: `Attacks a build can perform, by hand and weapon slot, using the planner's attack names. Power-stance (\"Paired\") attacks are listed on a left slot only when it pairs with a right-hand weapon of the same category, with the pair named. Call this before compute_hit/compute_trade to get valid attack names. ${NEVER_INVENT}`, inputSchema: { build: buildInput } },
     (args) => guard(() => {
       const r = apiAttacks(ctx, build(args.build, "build"));
       return respond(renderAttacks(r), r);

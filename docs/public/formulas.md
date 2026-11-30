@@ -77,6 +77,9 @@ Greases and buffs like Sacred Blade or Lightning Slash **add a fixed amount** to
 
 Greases only go where the game's weapon data allows them (each infused weapon has a "can be enhanced with resin" flag). For normal weapons that is **Standard, Heavy, Keen and Quality**; the calculator refuses a grease anywhere else.
 Weapon-art buffs like Sacred Blade aren't greases and aren't limited this way.
+Paired weapons come in two kinds. **Power stance**: two weapons of the same category, one in each hand, in any slots; the calculator
+finds the pair itself and names it on the result ("right 1 Treespear + left 3 Treespear"). Moving a weapon to another slot never changes
+its damage. **Self-paired weapons** (Pata, Backhand Blade, twin axes…) pair when two-handed; those are their "2h" attacks.
 Buffs go on the **main-hand (right) weapon**. Power-stance (paired) attacks with a buff active are **not calculated**: the game data
 we have doesn't say which hits of a paired string come from the main-hand weapon, so the calculator can't tell which hits get the buff.
 Without a buff, every paired hit uses the left weapon's attack rating, which is exact when both hands hold the same weapon and infusion

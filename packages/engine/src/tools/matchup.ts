@@ -3,7 +3,7 @@
 // All damage, poise and hits-to-kill numbers come from the existing engine (computeAttack, hitsToKill); this file only picks
 // attacks, loops and lines results up.
 import type { AssumptionId } from "../assumptions.ts";
-import { attacksForSlot, resolveAttack, skillSupport, type AttackChoice, type Hand } from "../attacks/attacks.ts";
+import { attacksForSlot, pairedL1Choices, resolveAttack, skillSupport, type AttackChoice, type Hand } from "../attacks/attacks.ts";
 import { computeAttack } from "../duel/attack-result.ts";
 import { prepareFighter, type Fighter } from "../duel/fighter.ts";
 import { hitsToKill } from "../duel/htk.ts";
@@ -42,6 +42,8 @@ export interface AttackRow {
   weapon: string;
   hand: Hand;
   slot: number;
+  /** Power-stance attacks: the pair used, e.g. "right 1 Treespear + left 3 Treespear". */
+  pairedWith?: string;
   /** First attack's damage (all landed hits), or null if unknown / failed. */
   damage: number | null;
   hits: number;
@@ -76,7 +78,8 @@ export function keyAttacks(data: GameData, build: Build): AttackChoice[] {
       const names = new Set(entries.map((a) => a.name));
       const skill = hand === "right" ? entries.find((a) => a.type === "WeaponSkill")?.name : undefined;
       const picks = [...KEY_ATTACKS.filter((n) => names.has(n)), ...(skill ? [skill] : [])];
-      if (picks.length) return picks.map((attack) => ({ attack, hand, slot: i }));
+      // Power stance too, when the build has a pair (zer0, 2026-11-30): it was never in the default rows.
+      if (picks.length) return [...picks.map((attack) => ({ attack, hand, slot: i })), ...pairedL1Choices(data, build)];
     }
   }
   throw new EngineError("The build has no weapon to attack with (seals and staves aren't supported).", "invalid-build");
@@ -102,6 +105,8 @@ export function attackRows(data: GameData, attacker: Fighter, defender: Fighter,
         ...base,
         weapon: atk.slot.weapon,
         hand: atk.hand,
+        slot: atk.slotIndex + 1,
+        ...(atk.pairedWith && { pairedWith: atk.pairedWith }),
         damage: r.total,
         hits: atk.hits.length,
         poiseDamageFirstHit: round1(first),
@@ -153,7 +158,7 @@ export function matchupReport(data: GameData, ruleset: LadderRuleset, a: SideSet
 
 const rowLine = (r: AttackRow) =>
   r.error ? `  ${r.attack}: ${r.error}`
-    : `  ${r.attack} (${r.weapon}${r.hits > 1 ? `, ${r.hits} hits` : ""}): ${r.damage ?? "unknown"} damage, ${r.attacksToKill ?? "?"} to kill; poise damage ${r.poiseDamageFirstHit}${r.hits > 1 ? ` first hit / ${r.poiseDamage} total` : ""}${r.staggersOnFirstHit ? " — staggers" : ""}${r.status.length ? `; ${r.status.map((s) => `${s.status} ${s.buildupPerAttack}/${s.resistance} (${s.attacksToProc ?? "?"} to proc)`).join(", ")}` : ""}`;
+    : `  ${r.attack} (${r.pairedWith ? `power stance: ${r.pairedWith}` : r.weapon}${r.hits > 1 ? `, ${r.hits} hits` : ""}): ${r.damage ?? "unknown"} damage, ${r.attacksToKill ?? "?"} to kill; poise damage ${r.poiseDamageFirstHit}${r.hits > 1 ? ` first hit / ${r.poiseDamage} total` : ""}${r.staggersOnFirstHit ? " — staggers" : ""}${r.status.length ? `; ${r.status.map((s) => `${s.status} ${s.buildupPerAttack}/${s.resistance} (${s.attacksToProc ?? "?"} to proc)`).join(", ")}` : ""}`;
 
 export function renderMatchup(r: MatchupReport): string {
   const head = (s: MatchupReport["a"]) => `${s.name}: RL ${s.runeLevel}, HP ${s.maxHp}, poise ${s.poise}`;

@@ -10,6 +10,7 @@ import { matchupReport } from "../src/tools/matchup.ts";
 import { allowedInfusions, bestInfusion, fixLegality, optimizeStats, optimizeTalismans, rankWeapons } from "../src/tools/optimize.ts";
 import type { Loadout } from "../src/tools/loadout.ts";
 import { inventoryListing, renderInventory } from "../src/tools/inventory.ts";
+import { listAttacks, powerStancePairs, resolveAttack } from "../src/attacks/attacks.ts";
 
 const ruleset = loadLadderRuleset();
 const OPP = goldenDamage().builds["str-shamshir-125"] as unknown as Build;
@@ -125,6 +126,59 @@ describe("power stance in the optimizers", () => {
     const r = optimizeStats(data, ruleset, { build: PAIR }, { build: OPP }, { free: ["str", "dex", "fth"], max: { fth: 10 }, attacks: [{ attack: "Paired L1 1" }] });
     expect(r.results).toEqual([]);
     expect(r.skipped[0]).toMatch(/no split of these stats meets the attacking weapons' requirements within the given min\/max/);
+  });
+});
+
+// zer0, 2026-11-30: builds keep the off-hand twin in any slot (zer0's own: left 1 empty, 2 a seal, 3 the Treespear). The calculator
+// pairs the slots itself; where it can't, the error names the call that works. Power stance = same category in both hands (in game).
+describe("power stance in any slot", () => {
+  const TS = { weapon: "Treespear", infusion: "Standard", upgrade: 25 };
+  const SEAL = { weapon: "Frenzied Flame Seal", infusion: "Standard", upgrade: 10 };
+  const BASE: Build = { ...ME, stats: { ...ME.stats, str: 16, dex: 40, fth: 20 }, rightHand: [TS] };
+  const SLOT3: Build = { ...BASE, leftHand: [null, SEAL, TS] };
+  const SLOT1: Build = { ...BASE, leftHand: [TS] };
+  const rows = (b: Build, attack: { attack: string; hand?: "left" | "right"; slot?: number }) =>
+    matchupReport(data, ruleset, { build: b }, { build: OPP }, { attacksA: [attack], attacksB: [{ attack: "1h R1 1" }], scenario: "duel-start" }).aToB[0]!;
+
+  it("lists the pair and offers Paired attacks only on the left slot that pairs", () => {
+    expect(powerStancePairs(data, SLOT3)).toEqual([{ right: 0, left: 2, rightWeapon: "Treespear", leftWeapon: "Treespear", category: expect.any(String) }]);
+    const left = listAttacks(data, SLOT3).filter((l) => l.hand === "left");
+    const seal = left.find((l) => l.slot === 1)!, spear = left.find((l) => l.slot === 2)!;
+    expect(seal.attacks.some((a) => a.name.startsWith("Paired"))).toBe(false);
+    expect(spear.pairedWith).toEqual(["right 1 Treespear"]);
+    expect(spear.attacks.map((a) => a.name)).toContain("Paired L1 1");
+    const unpaired: Build = { ...BASE, leftHand: [{ weapon: "Wakizashi", infusion: "Keen", upgrade: 25 }] };
+    expect(listAttacks(data, unpaired).find((l) => l.hand === "left")!.attacks.some((a) => a.name.startsWith("Paired"))).toBe(false);
+  });
+
+  it("with no slot given, uses the pair, names it, and the damage is the same as with the twin in left slot 1", () => {
+    const atk = resolveAttack(data, SLOT3, { attack: "Paired L1 1" });
+    expect(atk.slotIndex).toBe(2);
+    expect(atk.pairedWith).toBe("right 1 Treespear + left 3 Treespear");
+    const r3 = rows(SLOT3, { attack: "Paired L1 1" });
+    expect(r3).toMatchObject({ hand: "left", slot: 3, pairedWith: "right 1 Treespear + left 3 Treespear" });
+    expect(r3.damage).toBe(rows(SLOT1, { attack: "Paired L1 1" }).damage);
+  });
+
+  it("the optimizer and matchup defaults include the paired L1 from slot 3", () => {
+    const o = optimizeStats(data, ruleset, { build: SLOT3 }, { build: OPP }, { free: ["str", "dex", "fth"] });
+    expect(o.results[0]!.rows.find((x) => x.attack === "Paired L1 1")).toMatchObject({ slot: 3, pairedWith: "right 1 Treespear + left 3 Treespear" });
+    const m = matchupReport(data, ruleset, { build: SLOT3 }, { build: OPP }, { scenario: "duel-start" });
+    expect(m.aToB.map((x) => x.attack)).toContain("Paired L1 1");
+  });
+
+  it("errors say which call works: a slot that doesn't pair, or no pair at all", () => {
+    expect(() => resolveAttack(data, SLOT3, { attack: "Paired L1 1", hand: "left", slot: 1 }))
+      .toThrow(/Left slot 2 \(Frenzied Flame Seal\) doesn't power-stance.*right 1 Treespear \+ left 3 Treespear → hand "left", slot 3/);
+    const unpaired: Build = { ...BASE, leftHand: [SEAL] };
+    expect(() => resolveAttack(data, unpaired, { attack: "Paired L1 1" }))
+      .toThrow(/power-stance attack: it needs two weapons of the same category.*no pair.*pairs itself when two-handed.*"2h" attacks/);
+  });
+
+  it("a weapon that pairs itself when two-handed (Pata) uses its 2h attacks; one Pata has no power stance", () => {
+    const pata: Build = { ...BASE, stats: { ...BASE.stats, str: 30, dex: 40 }, rightHand: [{ weapon: "Pata", infusion: "Standard", upgrade: 25 }], leftHand: [] };
+    expect(rows(pata, { attack: "2h R1 1" }).damage).toBeGreaterThan(0);
+    expect(() => resolveAttack(data, pata, { attack: "Paired L1 1" })).toThrow(/no pair/);
   });
 });
 
