@@ -138,8 +138,10 @@ export function apiAssumptions() {
 const flagLine = (g: LegalityGate) => (g.ignoredViolations?.length ? [`⚠ ignore-rules: NOT LADDER-LEGAL — ${g.ignoredViolations.join("; ")}`] : []);
 const attackLine = (r: AttackResult | { unavailable: string }) =>
   "unavailable" in r ? r.unavailable
-    : `${r.attacker} → ${r.defender}: ${r.attack.name} = ${r.total ?? "unknown"} damage (${r.hits.map((h) => h.damage ?? "?").join(" + ")}), poise damage ${round1(r.poiseDamage)}` +
+    : `${r.attacker} → ${r.defender}: ${r.attack.name}${pairedNote(r.attack)} = ${r.total ?? "unknown"} damage (${r.hits.map((h) => h.damage ?? "?").join(" + ")}), poise damage ${round1(r.poiseDamage)}` +
       `\n  hitstun: ${r.hitEffects.map((e) => `hit ${e.hit} ${e.hitstun.name} (level ${e.hitstun.level})`).join(", ")}; stamina: ${r.hitEffects.map((e) => `hit ${e.hit} ${e.note}`).join(", ")}`;
+const pairedNote = (a: AttackResult["attack"]) =>
+  a.pairedWith ? ` (power stance: ${a.pairedWith}${a.otherPairs?.length ? `; other pairs: ${a.otherPairs.join(", ")}` : ""})` : "";
 const round1 = (x: number) => Math.round(x * 10) / 10;
 
 export function renderHit(r: HitResponse, breakdown = false): string {
@@ -194,7 +196,7 @@ export function renderLegal(r: ReturnType<typeof apiLegal>): string {
 export function renderAttacks(r: ReturnType<typeof apiAttacks>): string {
   const lines: string[] = [];
   for (const l of r.attacks) {
-    lines.push(`${l.hand} hand slot ${l.slot + 1}: ${l.weapon}${l.skill ? ` (skill: ${l.skill})` : ""}`);
+    lines.push(`${l.hand} hand slot ${l.slot + 1}: ${l.weapon}${l.skill ? ` (skill: ${l.skill})` : ""}${l.pairedWith ? ` (power stance with ${l.pairedWith.join(", ")})` : ""}`);
     for (const a of l.attacks) lines.push(`  ${a.name}${a.hits > 1 ? `  [${a.hits} hits]` : ""}${a.type === "WeaponSkill" ? "  (skill)" : ""}`);
   }
   return [...r.meta.notSupported, ...lines, "", ...footer(r.meta)].join("\n");

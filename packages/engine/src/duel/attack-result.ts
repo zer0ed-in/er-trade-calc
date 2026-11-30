@@ -20,7 +20,7 @@ export interface StatusSummary {
 export interface AttackResult {
   attacker: string;
   defender: string;
-  attack: { name: string; type: string; hand: string; twoHanded: boolean; skill?: string; hitsLanded: number[]; hitsTotal: number };
+  attack: { name: string; type: string; hand: string; twoHanded: boolean; skill?: string; hitsLanded: number[]; hitsTotal: number; pairedWith?: string; otherPairs?: string[] };
   hits: HitDamage[];
   /** Σ hit damage; null if any landed hit's damage is unknown. */
   total: number | null;
@@ -66,6 +66,7 @@ export function computeAttack(data: GameData, attacker: Fighter, attack: Resolve
       name: attack.name, type: attack.type, hand: attack.hand, twoHanded: attack.twoHanded,
       ...(attack.skillName && { skill: attack.skillName }),
       hitsLanded: attack.hits.map((h) => h.index), hitsTotal: attack.allHits.length,
+      ...(attack.pairedWith && { pairedWith: attack.pairedWith }), ...(attack.otherPairs && { otherPairs: attack.otherPairs }),
     },
     hits,
     total,

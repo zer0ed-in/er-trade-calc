@@ -234,7 +234,7 @@ export function computeTrade(data: GameData, a: Fighter, b: Fighter, choiceA: At
   }
 
   const side = (f: Fighter, atk: ResolvedAttack, t: SideTiming, landed: boolean, poiseWhenHit: PoiseState | null, staggeredOther: boolean, counter: boolean, dmg: AttackResult | null, htk: HitsToKill): SideOutcome => ({
-    label: f.label, attack: atk.name, timing: t, landed, poiseWhenHit, poiseDamageDealt: atk.hits[0]!.poiseDamage, staggeredOther, counterHitOnOther: counter && landed,
+    label: f.label, attack: atk.pairedWith ? `${atk.name} (power stance: ${atk.pairedWith})` : atk.name, timing: t, landed, poiseWhenHit, poiseDamageDealt: atk.hits[0]!.poiseDamage, staggeredOther, counterHitOnOther: counter && landed,
     damage: dmg, hitsToKill: htk, poiseToTankFollowUps: poiseToTankFollowUps(atk),
   });
 

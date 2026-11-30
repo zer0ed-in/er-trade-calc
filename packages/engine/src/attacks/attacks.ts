@@ -80,6 +80,10 @@ export interface ResolvedAttack {
   /** Hits that landed (per AttackChoice.hits). */
   hits: HitDef[];
   assumptions: AssumptionId[];
+  /** Power-stance attacks: the pair used, e.g. "right 1 Treespear + left 3 Treespear" (shown on every paired result). */
+  pairedWith?: string;
+  /** Power-stance attacks: other pairs the build could use (the export doesn't say which slots are active). */
+  otherPairs?: string[];
 }
 
 const ROW_RATES: Record<keyof PerType, keyof HitRow> = {
@@ -150,18 +154,64 @@ export function attacksForSlot(data: GameData, slot: WeaponSlot, hand: Hand, str
   });
 }
 
+/**
+ * Power stance (zer0, 2026-11-30, confirmed in game): two weapons of the same category, one in each hand, give the "Paired" moveset.
+ * The other kind of paired weapon is a single weapon that pairs itself when two-handed (Pata, Backhand Blade, twin axes…); the
+ * planner lists those as its "2h" attacks, so they need nothing here. The planner export doesn't say which slot is active in each
+ * hand, so every right slot + left slot of the same category counts as a possible pair (slots are 0-based here).
+ */
+export interface PowerStancePair { right: number; left: number; rightWeapon: string; leftWeapon: string; category: string }
+
+const PAIRED = /^Paired\b/;
+export const pairLabel = (p: PowerStancePair) => `right ${p.right + 1} ${p.rightWeapon} + left ${p.left + 1} ${p.leftWeapon}`;
+
+export function powerStancePairs(data: GameData, build: Build): PowerStancePair[] {
+  const out: PowerStancePair[] = [];
+  const lefts = build.leftHand ?? [];
+  build.rightHand.forEach((r, ri) => {
+    const category = r && data.weaponMeta.get(r.weapon)?.category;
+    if (!r || !category) return;
+    lefts.forEach((l, li) => {
+      if (!l || data.weaponMeta.get(l.weapon)?.category !== category) return;
+      // Categories with no Paired moveset (seals, shields…) never power-stance.
+      if (!data.movesets.get(l.weapon)?.some((a) => PAIRED.test(a.name))) return;
+      out.push({ right: ri, left: li, rightWeapon: r.weapon, leftWeapon: l.weapon, category });
+    });
+  });
+  return out;
+}
+
+/**
+ * Default "Paired L1 1" choices, one per distinct left-hand weapon that power-stances (every paired hit uses the left weapon, A15,
+ * so two pairs sharing the same left slot contents score the same).
+ */
+export function pairedL1Choices(data: GameData, build: Build): AttackChoice[] {
+  const seen = new Set<string>();
+  const out: AttackChoice[] = [];
+  for (const p of powerStancePairs(data, build)) {
+    const key = JSON.stringify(build.leftHand![p.left]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (data.movesets.get(p.leftWeapon)?.some((a) => a.name === "Paired L1 1")) out.push({ attack: "Paired L1 1", hand: "left", slot: p.left });
+  }
+  return out;
+}
+
 export interface AttackListing {
   hand: Hand;
   slot: number;
   weapon: string;
   skill?: string;
   attacks: { name: string; type: string; hits: number }[];
+  /** Left slots: the right-hand weapons this one power-stances with ("Paired" attacks are listed only then). */
+  pairedWith?: string[];
   /** Skill attacks we can't list (no data); the normal moveset is still listed. */
   notSupported?: string;
 }
 
 export function listAttacks(data: GameData, build: Build): AttackListing[] {
   const out: AttackListing[] = [];
+  const pairs = powerStancePairs(data, build);
   for (const hand of ["right", "left"] as const) {
     const slots = (hand === "right" ? build.rightHand : build.leftHand) ?? [];
     slots.forEach((slot, i) => {
@@ -169,9 +219,13 @@ export function listAttacks(data: GameData, build: Build): AttackListing[] {
       const skill = slotSkillName(data, slot);
       // Only an explicitly mounted ash is flagged here; a default skill without data (e.g. Quickstep) is flagged when asked for.
       const unsupported = hand === "right" && slot.ashOfWar ? skillSupport(data, slot) : null;
+      const mine = hand === "left" ? pairs.filter((p) => p.left === i) : [];
       out.push({
         hand, slot: i, weapon: slot.weapon, ...(skill && { skill }),
-        attacks: attacksForSlot(data, slot, hand, false).map((a) => ({ name: a.name, type: a.type, hits: a.hitIds.length })),
+        attacks: attacksForSlot(data, slot, hand, false)
+          .filter((a) => !PAIRED.test(a.name) || mine.length > 0)
+          .map((a) => ({ name: a.name, type: a.type, hits: a.hitIds.length })),
+        ...(mine.length && { pairedWith: mine.map((p) => `right ${p.right + 1} ${p.rightWeapon}`) }),
         ...(unsupported && { notSupported: unsupported.line }),
       });
     });
@@ -283,9 +337,8 @@ export function selectHits(all: HitDef[], spec: string | undefined): HitDef[] {
 }
 
 export function resolveAttack(data: GameData, build: Build, choice: AttackChoice): ResolvedAttack {
-  const tryHand = (hand: Hand): ResolvedAttack | undefined => {
+  const tryHand = (hand: Hand, slotIndex = choice.slot ?? 0): ResolvedAttack | undefined => {
     const slots = (hand === "right" ? build.rightHand : build.leftHand) ?? [];
-    const slotIndex = choice.slot ?? 0;
     const slot = slots[slotIndex];
     if (!slot) return undefined;
     // Normal attacks stay available when the slot's skill has no data; asking for the skill itself reports it as not supported.
@@ -310,6 +363,7 @@ export function resolveAttack(data: GameData, build: Build, choice: AttackChoice
       hand, slotIndex, slot, twoHanded, entry, allHits, hits, assumptions: [...assumptions],
     };
   };
+  if (PAIRED.test(choice.attack) && choice.hand !== "right") return resolvePaired(data, build, choice, tryHand);
   const hands: Hand[] = choice.hand ? [choice.hand] : ["right", "left"];
   for (const h of hands) {
     const r = tryHand(h);
@@ -319,6 +373,44 @@ export function resolveAttack(data: GameData, build: Build, choice: AttackChoice
   if (choice.hand === "right" && /^(Offhand|Paired)\b/.test(choice.attack)) {
     throw new EngineError(`"${choice.attack}" is a left-hand attack (Paired = power stance, Offhand = off-hand weapon): leave hand out or use hand "left".`, "unknown-attack");
   }
+  throw cantDo(data, build, choice.attack);
+}
+
+function cantDo(data: GameData, build: Build, attack: string): EngineError {
   const available = listAttacks(data, build).flatMap((l) => l.attacks.map((a) => a.name)).slice(0, 12);
-  throw new EngineError(`This build can't do "${choice.attack}". Some available attacks: ${available.join(", ")}… (use the attacks command for the full list).`, "unknown-attack");
+  return new EngineError(`This build can't do "${attack}". Some available attacks: ${available.join(", ")}… (use the attacks command for the full list).`, "unknown-attack");
+}
+
+/**
+ * A "Paired" (power-stance) attack: from the left slot asked for, or with no slot, the first pair that has the attack. Moving a weapon
+ * between slots changes nothing about its damage, so the calculator pairs the slots itself instead of asking for the build to change
+ * (zer0, 2026-11-30: builds often keep the off-hand twin in slot 2 or 3). When it can't, the error says which call would work.
+ */
+function resolvePaired(data: GameData, build: Build, choice: AttackChoice, tryHand: (hand: Hand, slotIndex?: number) => ResolvedAttack | undefined): ResolvedAttack {
+  const pairs = powerStancePairs(data, build);
+  const held = (hand: Hand) =>
+    ((hand === "right" ? build.rightHand : build.leftHand) ?? []).flatMap((s, i) => (s ? [`${hand} ${i + 1} ${s.weapon} (${data.weaponMeta.get(s.weapon)?.category ?? "?"})`] : []));
+  if (!pairs.length) {
+    throw new EngineError(
+      `"${choice.attack}" is a power-stance attack: it needs two weapons of the same category, one in each hand. This build has ${[...held("right"), ...held("left")].join(", ") || "no weapons"}: no pair. ` +
+        `A weapon that pairs itself when two-handed (Pata, Backhand Blade, twin axes…) uses its "2h" attacks instead.`,
+      "unknown-attack",
+    );
+  }
+  const candidates = choice.slot === undefined ? pairs : pairs.filter((p) => p.left === choice.slot);
+  if (!candidates.length) {
+    const left = build.leftHand?.[choice.slot!];
+    throw new EngineError(
+      `Left slot ${choice.slot! + 1}${left ? ` (${left.weapon})` : " (empty)"} doesn't power-stance with any right-hand weapon. ` +
+        `Pairs this build has: ${[...new Set(pairs.map((p) => `${pairLabel(p)} → hand "left", slot ${p.left + 1}`))].join("; ")} (or leave slot out to use the first).`,
+      "unknown-attack",
+    );
+  }
+  for (const p of candidates) {
+    const r = tryHand("left", p.left);
+    if (!r) continue;
+    const others = [...new Set(pairs.filter((q) => q !== p).map(pairLabel))];
+    return { ...r, pairedWith: pairLabel(p), ...(others.length && { otherPairs: others }) };
+  }
+  throw cantDo(data, build, choice.attack);
 }

@@ -4,7 +4,7 @@
 // attacks to kill. Nothing here changes a formula.
 import type { AssumptionId } from "../assumptions.ts";
 import { resolveArWeapon } from "../ar/weapon-ar.ts";
-import { listAttacks, slotSkillName, type AttackChoice, type Hand } from "../attacks/attacks.ts";
+import { listAttacks, pairedL1Choices, slotSkillName, type AttackChoice, type Hand } from "../attacks/attacks.ts";
 import { computeAttack } from "../duel/attack-result.ts";
 import { prepareFighter, type Fighter } from "../duel/fighter.ts";
 import type { ScenarioName } from "../effects/effects.ts";
@@ -86,21 +86,11 @@ function slotAttacks(data: GameData, b: Build, hand: Hand, slot: number): Attack
 }
 
 /**
- * The power-stance attack to add to the default ranking (zer0, 2026-11-30: a Treespear pair's L1 was never scored unless the AI named
- * it). Added when both hands' first weapons share a weapon category and the left one has "Paired L1 1". Same category is our rule for
- * "can power-stance" (docs/09 Q: the game data we copy has no eligibility flag; isDualBlade marks twin weapons, not pairs); it only
- * decides which attacks the default ranks, never damage.
+ * Default attacks for a whole build: the right weapon's R1/R2 (slotAttacks) plus "Paired L1 1" for each power-stance pair in any slots
+ * (pairedL1Choices; zer0, 2026-11-30: a Treespear pair's L1 was never scored unless the AI named it, and later not when the off-hand
+ * Treespear sat in left slot 3).
  */
-function pairedDefault(data: GameData, b: Build): AttackChoice[] {
-  const right = b.rightHand[0], left = b.leftHand?.[0];
-  if (!right || !left) return [];
-  const cat = (w: string) => data.weaponMeta.get(w)?.category;
-  if (!cat(right.weapon) || cat(right.weapon) !== cat(left.weapon)) return [];
-  const l = listAttacks(data, b).find((x) => x.hand === "left" && x.slot === 0);
-  return l?.attacks.some((a) => a.name === "Paired L1 1") ? [{ attack: "Paired L1 1", hand: "left", slot: 0 }] : [];
-}
-/** Default attacks for a whole build: the right weapon's R1/R2 (slotAttacks) plus the paired L1 when it power-stances. */
-const buildAttacks = (data: GameData, b: Build): AttackChoice[] => [...slotAttacks(data, b, "right", 0), ...pairedDefault(data, b)];
+const buildAttacks = (data: GameData, b: Build): AttackChoice[] => [...slotAttacks(data, b, "right", 0), ...pairedL1Choices(data, b)];
 
 // ---- best_infusion --------------------------------------------------------------------------------
 
@@ -354,7 +344,7 @@ export function optimizeTalismans(
 
 export function renderOptimize(title: string, r: OptimizeResult): string {
   const row = (c: Candidate, i: number | string) => [
-    `${i}. ${c.label}: ${c.score} total — ${c.rows.map((x) => `${x.attack} ${x.damage ?? "?"}${x.attacksToKill ? ` (${x.attacksToKill} to kill)` : ""}`).join("; ")}`,
+    `${i}. ${c.label}: ${c.score} total — ${c.rows.map((x) => `${x.attack}${x.pairedWith ? ` [${x.pairedWith}]` : ""} ${x.damage ?? "?"}${x.attacksToKill ? ` (${x.attacksToKill} to kill)` : ""}`).join("; ")}`,
     ...c.notes.map((n) => `   ${n}`),
   ];
   return [
