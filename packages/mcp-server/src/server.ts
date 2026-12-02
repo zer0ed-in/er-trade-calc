@@ -377,7 +377,7 @@ function buildTools(opts: ServerOptions): { server: McpServer; handlers: Map<str
 
   register(
     "list_assumptions",
-    { title: "List assumptions", description: "Every assumption (A1–A15) with status (assumed/confirmed), so answers can be caveated. Results name the unconfirmed ones they used in assumptionsUsed.", inputSchema: {} },
+    { title: "List assumptions", description: "Every assumption (A1–A16) with status (assumed/confirmed), so answers can be caveated. Results name the unconfirmed ones they used in assumptionsUsed.", inputSchema: {} },
     () => guard(() => {
       const list = apiAssumptions();
       return respond(list.map((a) => `${a.id} [${a.status}] ${a.question} — ${a.reason}`).join("\n"), { assumptions: list, patch: ctx.data.patch, assumptionsUsed: [], credit: CREDIT_LINE });

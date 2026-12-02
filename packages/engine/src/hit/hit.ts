@@ -1,11 +1,13 @@
 // One hit, A into B (docs/03 "The function"):
 //   A_t = [(AR_t + Flat_t) × MV_t/100 + Skill_t] × Π(attacker multipliers)
-//   d_t = A_t × curve(A_t / D_t) × (1 − N_t) × FinalRate_t × (defender HA damage multiplier)
+//   A_t also × attack-power rates from the attacker's own animation effects at the hit's frame (A16)
+//   d_t = A_t × curve(A_t / D_t) × (1 − N_t) × FinalRate_t × (defender HA damage multiplier) × (animation damage rates, A16)
 //   damage = floor(Σ_t d_t)
 import type { AssumptionId } from "../assumptions.ts";
 import { weaponAr } from "../ar/weapon-ar.ts";
 import { resolveArWeapon } from "../ar/weapon-ar.ts";
 import type { HitDef, ResolvedAttack } from "../attacks/attacks.ts";
+import { animationEffectsAt } from "../effects/animation-effects.ts";
 import { attackerModifiers, counterHitEffects, defenderModifiers, type HitContext, type IgnoredEffect } from "../effects/effects.ts";
 import type { Fighter } from "../duel/fighter.ts";
 import { type GameData } from "../game-data.ts";
@@ -27,6 +29,8 @@ export interface HitSituation {
   counterHit: boolean;
   /** Defender's HA damage multiplier if this lands during their hyper armour (planner `ha.damageMultiplier`), else 1. */
   defenderDamageMultiplier: number;
+  /** Trades only: the defender's own animation and its frame when this lands, for effects it switches on (Rakshasa ×1.25 taken, A16). */
+  defenderAnimation?: { filename: string; frame: number; who: string };
 }
 
 export const NEUTRAL_SITUATION: HitSituation = { attackerHpFraction: 1, defenderHpFraction: 1, counterHit: false, defenderDamageMultiplier: 1 };
@@ -46,6 +50,8 @@ export interface TypeBreakdown {
   negationType: NegationType;
   negation: number; // fraction 0–1
   finalRate: number;
+  /** × final damage from animation effects (attacker's dealt × defender's taken, A16); 1 when none. */
+  animationRate: number;
   damage: number;
 }
 
@@ -191,6 +197,15 @@ export function computeHit(data: GameData, attacker: Fighter, attack: ResolvedAt
   const def = defenderModifiers([...defender.effects, ...counter.effects], ctx);
   def.assumptions.forEach((a) => assumptions.add(a));
 
+  // Effects each side's own animation has on at this moment (A16): the attacker's at the hit's frame, the defender's in trades.
+  const attackerAnim = hit.timingUnknown
+    ? animationEffectsAt(data, attack.entry.filename, -1, "attacker", "")
+    : animationEffectsAt(data, attack.entry.filename, hit.startup, "attacker", `${attack.slot.weapon} ${attack.name}`);
+  const defenderAnim = situation.defenderAnimation
+    ? animationEffectsAt(data, situation.defenderAnimation.filename, situation.defenderAnimation.frame, "defender", situation.defenderAnimation.who)
+    : null;
+  if (attackerAnim.usedA16 || defenderAnim?.usedA16) assumptions.add("A16");
+
   let skillPart: PerType = { physical: 0, magic: 0, fire: 0, lightning: 0, holy: 0 };
   let skill: SkillScalingDetail | undefined;
   let unknownReason: string | undefined = unknown2H;
@@ -209,7 +224,7 @@ export function computeHit(data: GameData, attacker: Fighter, attack: ResolvedAt
     const base = weaponPart + skillPart[t];
     if (base <= 0) continue;
     // Physical-share multipliers: "Attack Power" applies to all types; "Physical Attack Power" only to physical (both in attackPowerMultiplier).
-    const attackerMultiplier = atk.attackPowerMultiplier[t];
+    const attackerMultiplier = atk.attackPowerMultiplier[t] * attackerAnim.attackValueRate[t];
     const attackValue = base * attackerMultiplier;
     const defence = defender.defence.total[t];
     const ratio = attackValue / defence;
@@ -220,9 +235,10 @@ export function computeHit(data: GameData, attacker: Fighter, attack: ResolvedAt
     const negation = 1 - remaining;
     const pierceMult = negationType === "pierce" ? counter.pierceDamageMultiplier : 1;
     const finalRate = hit.finalRate[t];
-    const damage = attackValue * curve * remaining * pierceMult * finalRate * situation.defenderDamageMultiplier;
+    const animationRate = attackerAnim.finalDamageRate[t] * (defenderAnim?.finalDamageRate[t] ?? 1);
+    const damage = attackValue * curve * remaining * pierceMult * finalRate * situation.defenderDamageMultiplier * animationRate;
     total += damage;
-    types.push({ type: t, ar: ar.ar[t], flatBuff, mv: hit.mv[t], weaponPart, skillPart: skillPart[t], attackerMultiplier, attackValue, defence, ratio, curve, negationType, negation, finalRate, damage });
+    types.push({ type: t, ar: ar.ar[t], flatBuff, mv: hit.mv[t], weaponPart, skillPart: skillPart[t], attackerMultiplier, attackValue, defence, ratio, curve, negationType, negation, finalRate, animationRate, damage });
   }
 
   const status: Record<string, number> = {};
@@ -241,9 +257,9 @@ export function computeHit(data: GameData, attacker: Fighter, attack: ResolvedAt
     ...(buffNote && { buffNote }),
     ...(skill && { skill }),
     status,
-    attackerEffects: atk.applied,
-    defenderEffects: def.applied,
-    ignoredEffects: [...atk.ignored, ...def.ignored],
+    attackerEffects: [...atk.applied, ...attackerAnim.applied],
+    defenderEffects: [...def.applied, ...(defenderAnim?.applied ?? [])],
+    ignoredEffects: [...atk.ignored, ...def.ignored, ...attackerAnim.ignored, ...(defenderAnim?.ignored ?? [])],
     warnings: [
       ...(ar.ineffectiveAttributes.length ? [`${attack.slot.weapon} requirements not met (${ar.ineffectiveAttributes.join(", ")}): AR penalised by 40%, no scaling for those damage types`] : []),
       ...notes,

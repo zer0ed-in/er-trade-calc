@@ -5,6 +5,7 @@ export * from "./game-data.ts";
 export * from "./ar/weapon-ar.ts";
 export * from "./stats/stats.ts";
 export * from "./effects/effects.ts";
+export { animationEffectsAt, damageLevelOverridesAt } from "./effects/animation-effects.ts";
 export * from "./attacks/attacks.ts";
 export * from "./duel/fighter.ts";
 export * from "./hit/hit.ts";

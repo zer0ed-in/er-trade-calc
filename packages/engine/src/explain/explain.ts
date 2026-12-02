@@ -31,6 +31,7 @@ export function explainHit(h: HitDamage, label: string): string[] {
     if (t.attackerMultiplier !== 1) out.push(`    × attacker multipliers ${n(t.attackerMultiplier, 4)}`);
     out.push(`    attack value A = ${n(t.attackValue)}; defence D = ${t.defence}; ratio A/D = ${n(t.ratio, 3)}; curve = ${n(t.curve, 4)}`);
     out.push(`    negation (${t.negationType}) ${pct(t.negation)} → ×${n(1 - t.negation, 5)}; PvP final rate ×${t.finalRate}`);
+    if (t.animationRate !== 1) out.push(`    × animation effects ${n(t.animationRate, 4)} (A16; listed below)`);
     out.push(`    = ${n(t.damage, 3)}`);
   }
   for (const e of h.attackerEffects) out.push(`  attacker effect: ${e.source} — ${e.attribute} ${e.value} [${e.cite}]`);
