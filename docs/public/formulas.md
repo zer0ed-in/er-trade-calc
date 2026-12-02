@@ -30,6 +30,7 @@ $$
 - **Defence curve** — how much the defender's defence stat cuts it (sections 5–6).
 - **Negation** — the % your armour and effects absorb (section 7).
 - **PvP rate** — a per-attack multiplier the game applies in PvP (section 8).
+- Some attacks also switch on an effect that changes damage while they run (Rakshasa's Great Katana: you take ×1.25), section 13b.
 - ⌊ ⌋ means round down. The game shows whole numbers.
 
 Why per type matters: a holy hit is cut by holy defence, a physical hit by physical defence. Mixing them into one number gives wrong answers.
@@ -360,6 +361,35 @@ Spear Talisman stacking on top. The engine already does this; only the size (−
 
 ---
 
+## 13b. Effects an attack switches on ✅ (A16, checked in-game)
+
+Some attack animations switch on a game effect for a range of their frames. The calculator reads every such effect from the game data
+by its fields, so it isn't a list of special cases:
+
+- **Damage you take while attacking.** Every Rakshasa's Great Katana attack and Weed Cutter switches on an effect for most of the swing
+  (2h R1 1: frames 9–32) that makes the wielder take **×1.25 damage from players** (×1.10 from enemies, not used here). Dane's Footwork and
+  Dryleaf Arts have one move with ×0.85 damage taken.
+- **Damage you deal.** A bow's jumping attacks have ×0.96 attack power; Sword of Light's skill has ×1.15 holy damage dealt to players
+  on its first frames.
+
+$$
+d_t \;\to\; d_t \times \underbrace{r^{\text{dealt}}_t}_{\text{attacker's effect}} \times \underbrace{r^{\text{taken}}_t}_{\text{defender's effect}}
+\qquad A_t \;\to\; A_t \times \underbrace{p_t}_{\text{attack-power effect}}
+$$
+
+- The attacker's effects are checked at the frame of their own hit; the defender's only in a trade, at the frame the hit lands
+  in the defender's animation. A KGS R1 that lands while Rakshasa is mid-R1 does ×1.25; the Rakshasa's own hit is unchanged.
+- The damage-dealt and damage-taken rates multiply the final damage; attack-power rates multiply the attack value before defence.
+- An effect counts **only on the frames its animation event lists**. Some effects last a set time after their event (a flail's charged R2
+  adds +15 then +35 physical while charging, lasting 0.8 s). When only that extra time could reach a hit, the result names the effect as
+  "not applied" instead of guessing.
+
+**Damage-level overrides.** A few attacks also switch on effects that change how you react to hits of certain sizes (Blade of Death,
+Scythe and Obsidian Lamina charged R2s, Wild Strikes finishers). What each change does isn't in our data, so a trade **names** the
+effect when a hit lands inside one, and the stagger verdict still uses poise only.
+
+---
+
 ## 14. Rune level ✅
 
 $$
@@ -397,7 +427,7 @@ Confirmed since the first draft: frame numbers already include animation speed c
 defence parts are rounded down separately (section 5); the ladder poise maximum of 133 (section 11); two-handing per hit,
 Lightning Slash's value, and Kick's damage and poise now come from the game data (regulation.bin 1.17.3). Checked in-game (2026-11-14):
 the skill projectile formula (A3, section 3), the hyper-armour minimum being a floor rather than an addition (A13), Lightning Slash's +85,
-and backstabs/ripostes getting no two-handed bonus. Kick's timing isn't in the
+and backstabs/ripostes getting no two-handed bonus. Checked in-game (2026-12-02): Rakshasa's Great Katana takes ×1.25 damage while attacking (A16, section 13b). Kick's timing isn't in the
 animation data, so trades with Kick still aren't judged.
 
 Values for talismans, tears and greases come from Emilia's planner tables (her data copy doesn't include the raw effect rows).

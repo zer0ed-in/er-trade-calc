@@ -318,13 +318,6 @@ const params = <T>(name: string) => {
   write("status-drain.json", JSON.parse(readFileSync(join(DATA_ROOT, f), "utf8")), `${f} (regulation.bin 1.17.3)`);
 }
 
-// SpEffects actually used by the engine (counter frames #45). Kept as full rows.
-{
-  const { rows, file } = params<Record<string, unknown>[]>("SpEffectParam.json");
-  const wanted = new Set([45]);
-  write("speffects.json", rows.filter((r) => wanted.has(r["Row ID"] as number)), file);
-}
-
 // ---- Attacks: planner names → hit rows, joined with AtkParam flags and animation frame data -------
 {
   const plannerAttacksRaw = readRaw("attacks");
@@ -480,6 +473,15 @@ const params = <T>(name: string) => {
     animOut[file] = { name: a.name, labels: a.labels ?? [], activeFrames: e.activeFrames ?? [], hyperArmour: e.hyperArmour ?? [], spEffects: e.spEffects ?? [], iframes: e.iframes ?? [], canBeParried: e.canBeParried ?? [], cancels: e.cancels ?? [] };
   }
   write("animations.json", animOut, anims.file);
+
+  // SpEffects the engine reads: every effect an attack animation switches on (counter frames #45, Rakshasa's damage-taken
+  // ×1.25, …). Full rows from regulation.bin, not Emilia's SpEffectParam copy: that copy is a subset and lacks some of them.
+  const wanted = new Set<number>();
+  for (const a of Object.values(animOut) as { spEffects: { id: number }[] }[]) for (const s of a.spEffects) wanted.add(s.id);
+  const missing = [...wanted].filter((id) => !spEffectRows.has(id));
+  // Animation events can name rows the game doesn't have (100330, 100340 in 1.17.3): no row, no effect in game either.
+  if (missing.length) console.log(`  note: animation SpEffects with no SpEffectParam row (no effect): ${missing.join(", ")}`);
+  write("speffects.json", [...wanted].filter((id) => spEffectRows.has(id)).sort((x, y) => x - y).map((id) => spEffectRows.get(id)!), "gen/regulation/1.17.3/sp-effect-param.json.gz (regulation.bin 1.17.3), rows used by animations.json");
 }
 
 writeFileSync(join(OUT, "sources.json"), JSON.stringify({ patch: PATCH, builtFrom: sources }, null, 1) + "\n");

@@ -19,9 +19,9 @@
   "toughness.json": "ToughnessParam.json",
   "poise-recovery.json": "gen/regulation/1.17.3/toughness-recover.json (regulation.bin 1.17.3)",
   "status-drain.json": "gen/regulation/1.17.3/status-recover.json (regulation.bin 1.17.3)",
-  "speffects.json": "SpEffectParam.json",
   "movesets.json": "attacks-CnHm4LBL.js + animations.json (FDE users, for ash pairs the planner lacks)",
   "hits.json": "attacks-CnHm4LBL.js + AtkParam_Pc.json (via BehaviorParam_PC.json, Bullet.json)",
-  "animations.json": "animations.json"
+  "animations.json": "animations.json",
+  "speffects.json": "gen/regulation/1.17.3/sp-effect-param.json.gz (regulation.bin 1.17.3), rows used by animations.json"
  }
 }

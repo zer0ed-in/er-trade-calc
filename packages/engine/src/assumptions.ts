@@ -15,7 +15,7 @@ export interface Assumption<TChoice> {
 }
 
 // A10 (Kick fixed at 1 damage) was removed on 2026-11-13: Kick now comes from its AtkParam rows.
-export type AssumptionId = "A1" | "A2" | "A3" | "A4" | "A5" | "A6" | "A7" | "A8" | "A9" | "A11" | "A12" | "A13" | "A14" | "A15";
+export type AssumptionId = "A1" | "A2" | "A3" | "A4" | "A5" | "A6" | "A7" | "A8" | "A9" | "A11" | "A12" | "A13" | "A14" | "A15" | "A16";
 
 export type CounterHitModel = "pierce-negation-minus-points" | "pierce-damage-multiplier";
 
@@ -187,6 +187,17 @@ export const ASSUMPTIONS = {
       "The data we have doesn't say which hand each hit of a paired string comes from: AtkParam hitSourceType is 0 on every paired hit, no AtkParam row name says left/right, and the FDE animation events give AttackIndex and BehaviorJudgeID but no hand (zer0, 2026-11-30). So every hit uses the left weapon's attack rating, which is exact when both hands hold the same weapon and infusion. A main-hand buff or grease can't be placed on the right hits without knowing which they are, so a paired attack with a buff active is refused as not supported instead of being shown without it.",
     source: "investigation 2026-11-30 (AtkParam_Pc, BehaviorParam_PC, FDE animations); in-game check pending",
     tests: ["packages/engine/test/optimize.test.ts"],
+  },
+  A16: {
+    id: "A16",
+    question: "Effects an attack animation switches on (Rakshasa's damage taken ×1.25, …): when do they apply and where do their rates go?",
+    choice: { activeDuring: "event-frames-only", playerDamageRates: "final-damage", attackPowerRates: "attack-value" },
+    alternative: { activeDuring: "event-frames-plus-effectEndurance", playerDamageRates: "attack-value", attackPowerRates: "attack-value" },
+    status: "confirmed",
+    reason:
+      "In-game (zer0, 2026-12-02): Rakshasa's Great Katana mid-swing takes ×1.25 from players, as SpEffect 5665200 says. Not separately tested: the attacker-side rates and the event-frames-only rule. The animation data lists each SpEffect with the frames its event runs; an effect counts on those frames, as the counter-hit window (#45) already does. Some effects also last effectEndurance seconds after their event (flail charge steps 1903–1905: 0.8 s; Sword of Light 20000980: 60 s); a hit that only they could reach is reported as not applied rather than guessed. Rates: def/atkPlayerDmgCorrectRate multiply the hit's final damage (paramdef: \"correction to the damage value received from / dealt to players\"); *AttackPowerRate multiplies attack power before defence (paramdef: \"multiplies attack power\").",
+    source: "in-game, zer0 2026-12-02; SpEffectParam (regulation.bin 1.17.3) + Smithbox paramdef descriptions; FDE animation events",
+    tests: ["packages/engine/test/animation-effects.test.ts"],
   },
 } as const satisfies Record<AssumptionId, Assumption<unknown>>;
 

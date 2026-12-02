@@ -9,7 +9,8 @@ import { computeAttack, type AttackResult } from "../duel/attack-result.ts";
 import type { Fighter } from "../duel/fighter.ts";
 import { hitsToKill, type HitsToKill } from "../duel/htk.ts";
 
-export const COUNTER_FRAMES_SPEFFECT = 45; // SpEffect #45 "[HKS] Counter Frames"
+import { COUNTER_FRAMES_SPEFFECT, damageLevelOverridesAt } from "../effects/animation-effects.ts";
+export { COUNTER_FRAMES_SPEFFECT };
 
 export interface TradeOptions {
   /** B starts this many frames after A (negative = B first). Default 0. */
@@ -143,6 +144,16 @@ export function poiseAtFrame(data: GameData, fighter: Fighter, attack: ResolvedA
 }
 const round2 = (x: number) => Math.round(x * 100) / 100;
 
+/**
+ * docs/09 Q22: a side hit inside a damage-level override (SpEffect dmgLv_*) may react differently from what the verdict assumes.
+ * Its meaning isn't in our data, so the trade names it instead of changing the result.
+ */
+function damageLevelCaveat(data: GameData, side: "A" | "B", atk: ResolvedAttack, frame: number, hitLands: boolean): string[] {
+  if (!hitLands) return [];
+  return damageLevelOverridesAt(data, atk.entry.filename, frame).map((o) =>
+    `${side} is inside a damage-level override (SpEffect ${o.id}, frames ${o.range.join("–")} of ${atk.name}) when hit: it changes how ${side} reacts to some hit sizes, which isn't modelled; the stagger verdict uses poise only (docs/09 Q22).`);
+}
+
 export function inCounterWindow(data: GameData, attack: ResolvedAttack, frame: number): boolean {
   if (frame < 0) return false;
   const anim = data.animations.get(attack.entry.filename);
@@ -212,16 +223,18 @@ export function computeTrade(data: GameData, a: Fighter, b: Fighter, choiceA: At
 
   const counterOnB = inCounterWindow(data, atkB, bFrameWhenAHits);
   const counterOnA = inCounterWindow(data, atkA, aFrameWhenBHits);
-  const situation = (atk: Fighter, def: Fighter, counter: boolean, defState: PoiseState): HitSituation => ({
+  // Like the counter-hit and hyper-armour checks, the defender's animation state is read at the first hit's landing frame.
+  const situation = (atk: Fighter, def: Fighter, counter: boolean, defState: PoiseState, defAttack: ResolvedAttack, defFrame: number): HitSituation => ({
     attackerHpFraction: atk.startHpFraction,
     defenderHpFraction: def.startHpFraction,
     counterHit: counter,
     defenderDamageMultiplier: defState.kind === "hyper-armour" ? defState.damageMultiplier : 1,
+    defenderAnimation: { filename: defAttack.entry.filename, frame: defFrame, who: `${defAttack.slot.weapon} ${defAttack.name}` },
   });
   const used = new Set<AssumptionId>();
   for (const st of [aPoise, bPoise]) if (st.kind === "hyper-armour" && st.assumption) used.add(st.assumption);
-  const dmgA = aLands ? computeAttack(data, a, atkA, b, situation(a, b, counterOnB, bPoise)) : null;
-  const dmgB = bLands ? computeAttack(data, b, atkB, a, situation(b, a, counterOnA, aPoise)) : null;
+  const dmgA = aLands ? computeAttack(data, a, atkA, b, situation(a, b, counterOnB, bPoise, atkB, bFrameWhenAHits)) : null;
+  const dmgB = bLands ? computeAttack(data, b, atkB, a, situation(b, a, counterOnA, aPoise, atkA, aFrameWhenBHits)) : null;
   dmgA?.assumptionsUsed.forEach((x) => used.add(x));
   dmgB?.assumptionsUsed.forEach((x) => used.add(x));
   const htkA = hitsToKill(data, a, atkA, b);
@@ -246,6 +259,8 @@ export function computeTrade(data: GameData, a: Fighter, b: Fighter, choiceA: At
       "Same-frame start unless an offset is given; no latency; no distance or reach.",
       `Poise assumed fresh unless poise-taken is given (A: ${takenA}, B: ${takenB}); poise refills to full ${recovery} s after the last hit.`,
       "Only each side's first landed hit decides the verdict; later hits of a multi-hit attack are assumed to land.",
+      ...damageLevelCaveat(data, "A", atkA, aFrameWhenBHits, bLands),
+      ...damageLevelCaveat(data, "B", atkB, bFrameWhenAHits, aLands),
     ],
     meta: resultMeta(data.patch, used),
   };
